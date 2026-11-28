@@ -1,0 +1,30 @@
+# Flair and Comment
+
+A Devvit mod tool for applying a post flair and leaving a top-level Markdown comment in one action. Each subreddit manages its own list of named pairs. Reddit posts the comment from the installed app account.
+
+## Set up a pair
+
+1. Open the subreddit's menu and select **Configure flair and comment**.
+2. On first use, the editor opens directly. To add another pair, choose **Add a new pair** and continue.
+3. Give the pair a distinct name, choose an existing post flair, enter the Markdown comment, and select **Save pair**. Multiple pairs can use the same flair.
+
+To edit a pair, select its name in the configuration menu. To delete it, select its name, turn on **Delete the selected pair**, and continue. Changes apply to future uses of that pair.
+
+## Apply a pair
+
+Open the post's menu, select **Apply flair and comment**, choose the pair by name, and select **Apply**. The app checks that the flair took effect before submitting the comment. If Reddit confirms the flair but cannot confirm the comment, check the post before applying the pair again.
+
+## Development
+
+Use Node.js 24.18 or later in the 24.x series. The Devvit CLI, SDK, and build plugin are pinned to `0.15.6`.
+
+```sh
+npm ci
+npm run typecheck
+npm test
+npm run build
+```
+
+The local test suite runs with simulated Reddit and Redis responses. The production server bundle is written to `dist/server/index.cjs`.
+
+For the first Reddit playtest, register the configured app name `flair-and-comment` with `npx devvit init --force` from this directory. Once registered, run `npm run dev -- r/your_test_subreddit` to playtest in a community you moderate. [Devvit CLI guide](https://developers.reddit.com/docs/guides/tools/devvit_cli)

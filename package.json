@@ -1,0 +1,30 @@
+{
+  "name": "devvit-flair-and-comment",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Apply a saved post flair and Markdown comment from a moderator-only Reddit action.",
+  "engines": {
+    "node": ">=24.18.0"
+  },
+  "scripts": {
+    "dev": "devvit playtest",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "upload": "devvit upload"
+  },
+  "dependencies": {
+    "@devvit/web": "0.15.6",
+    "@hono/node-server": "2.1.11",
+    "hono": "4.13.23"
+  },
+  "devDependencies": {
+    "@devvit/start": "0.15.6",
+    "@types/node": "24.19.4",
+    "devvit": "0.15.6",
+    "typescript": "6.0.3",
+    "vite": "8.4.0",
+    "vitest": "5.1.2"
+  }
+}

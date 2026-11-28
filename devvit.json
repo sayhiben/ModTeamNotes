@@ -1,0 +1,39 @@
+{
+  "$schema": "https://developers.reddit.com/schema/config-file.v1.json",
+  "name": "flair-and-comment",
+  "server": {
+    "dir": "dist/server",
+    "entry": "index.cjs"
+  },
+  "permissions": {
+    "reddit": { "enable": true, "scope": "moderator" },
+    "redis": true
+  },
+  "menu": {
+    "items": [
+      {
+        "label": "Configure flair and comment",
+        "description": "Manage this community's saved post flairs and comments.",
+        "location": "subreddit",
+        "forUserType": "moderator",
+        "endpoint": "/internal/menu/configure"
+      },
+      {
+        "label": "Apply flair and comment",
+        "description": "Choose a saved flair and comment to apply to this post as the app.",
+        "location": "post",
+        "forUserType": "moderator",
+        "endpoint": "/internal/menu/apply"
+      }
+    ]
+  },
+  "forms": {
+    "managePairs": "/internal/form/manage",
+    "editPair": "/internal/form/save",
+    "applyPair": "/internal/form/apply"
+  },
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite build --watch"
+  }
+}
