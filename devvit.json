@@ -20,7 +20,7 @@
       },
       {
         "label": "Apply flair and comment",
-        "description": "Choose a saved flair and comment to apply to this post as the app.",
+        "description": "Apply the saved flair and update this post's pinned app comment.",
         "location": "post",
         "forUserType": "moderator",
         "endpoint": "/internal/menu/apply"

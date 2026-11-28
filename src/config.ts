@@ -69,7 +69,7 @@ async function editor(pair?: Pair, nameError?: string): Promise<UiResponse> {
           },
           {
             type: 'paragraph', name: 'markdown', label: 'Comment (Markdown)', required: true,
-            helpText: 'The app account will post this comment when a moderator applies the pair.',
+            helpText: 'Applying this pair updates the pinned app comment on the selected post.',
             defaultValue: pair?.markdown ?? '', lineHeight: 6,
           },
         ],

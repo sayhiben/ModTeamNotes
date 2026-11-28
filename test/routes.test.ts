@@ -8,14 +8,14 @@ const sdk = vi.hoisted(() => ({
   context: {
     userId: 't2_mod' as string | undefined,
     username: 'mod' as string | undefined,
-    subredditId: 't5_abc', subredditName: 'example',
+    subredditId: 't5_abc', subredditName: 'example', appSlug: 'example-app',
     postId: undefined as string | undefined,
   },
   reddit: {
     getModerators: vi.fn(), getUserById: vi.fn(), getPostFlairTemplates: vi.fn(),
-    setPostFlair: vi.fn(), getPostById: vi.fn(), submitComment: vi.fn(),
+    setPostFlair: vi.fn(), getPostById: vi.fn(), getComments: vi.fn(), submitComment: vi.fn(),
   },
-  redis: { hGetAll: vi.fn(), hGet: vi.fn(), watch: vi.fn(), set: vi.fn() },
+  redis: { hGetAll: vi.fn(), hGet: vi.fn(), watch: vi.fn(), set: vi.fn(), get: vi.fn() },
 }));
 vi.mock('@devvit/web/server', () => sdk);
 
@@ -50,13 +50,20 @@ beforeEach(() => {
   sdk.reddit.getModerators.mockReturnValue({ all: async () => [{ id: 't2_mod' }] });
   sdk.reddit.getPostFlairTemplates.mockResolvedValue([{ id: 'flair', text: 'News' }]);
   sdk.reddit.getPostById.mockResolvedValue({ flair: { templateId: 'flair' } });
+  sdk.reddit.getComments.mockReturnValue([]);
+  sdk.reddit.submitComment.mockImplementation(async () => ({
+    id: 't1_bot', stickied: false,
+    async distinguish(this: { stickied: boolean }, pin: boolean) { this.stickied = pin; },
+  }));
+  const strings = new Map<string, string>();
   const hashes: Record<string, Record<string, string>> = {};
   sdk.redis.hGetAll.mockImplementation((key: string) => hashes[key] ?? {});
   sdk.redis.hGet.mockImplementation((key: string, field: string) => hashes[key]?.[field]);
   sdk.redis.watch.mockImplementation(() => {
     const writes: (() => number)[] = [];
     return {
-      multi: async () => {},
+      multi: async () => {}, unwatch: async () => {},
+      del: async (key: string) => { writes.push(() => Number(strings.delete(key))); },
       hSet: async (key: string, entries: Record<string, string>) => {
         writes.push(() => {
           Object.assign(hashes[key] ??= {}, entries);
@@ -66,7 +73,8 @@ beforeEach(() => {
       exec: async () => writes.map((write) => write()),
     };
   });
-  sdk.redis.set.mockResolvedValue('OK');
+  sdk.redis.get.mockImplementation((key: string) => strings.get(key));
+  sdk.redis.set.mockImplementation((key: string, value: string) => { strings.set(key, value); return 'OK'; });
 });
 
 it.each(endpoints)('requires moderator membership for %s', async (endpoint) => {
@@ -108,7 +116,7 @@ it('routes native menus and form submissions from configuration through an app c
   const choose = await request('/internal/menu/apply', postMenu);
   expect(choose.showForm?.name).toBe('applyPair');
   const result = await request(manifest.forms.applyPair, { pair: [option(choose, 'pair', 'Update')] });
-  expect(result.showToast).toMatch(/comment posted/i);
+  expect(result.showToast).toMatch(/pinned app comment is up to date/i);
   expect(sdk.reddit.setPostFlair).toHaveBeenCalledWith({
     subredditName: 'example', postId: postMenu.targetId, flairTemplateId: 'flair',
   });

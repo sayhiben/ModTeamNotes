@@ -1,6 +1,6 @@
 # Flair and Comment
 
-A Devvit mod tool for applying a post flair and leaving a top-level Markdown comment in one action. Each subreddit manages its own list of named pairs. Reddit posts the comment from the installed app account.
+A Devvit mod tool for applying a post flair and maintaining one pinned, top-level Markdown comment per post. Each subreddit manages its own list of named pairs. The installed app account writes and edits the comment.
 
 ## Set up a pair
 
@@ -12,7 +12,9 @@ To edit a pair, select its name in the configuration menu. To delete it, select 
 
 ## Apply a pair
 
-Open the post's menu, select **Apply flair and comment**, choose the pair by name, and select **Apply**. The app checks that the flair took effect before submitting the comment. If Reddit confirms the flair but cannot confirm the comment, check the post before applying the pair again.
+Open the post's menu, select **Apply flair and comment**, choose the pair by name, and select **Apply**. The first application pins a comment from the app account. Applying a different pair edits that comment in place, preserving its link and replies. Reapplying identical Markdown skips the edit. If the app comment was unpinned, the action pins it again.
+
+The app can adopt one of its existing top-level comments, including a reply created by an earlier version. If its comment was deleted or removed, the next application can create a replacement. When another account already has a pinned comment, the moderator sees a notice before the flair changes. If Reddit times out during creation, a retry checks the thread for the submitted comment before attempting a replacement.
 
 ## Development
 

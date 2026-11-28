@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { context, reddit, redis } from '@devvit/web/server';
+import { context, reddit, redis, type Comment } from '@devvit/web/server';
 import type { T3, UiResponse } from '@devvit/web/shared';
-import { getPair, listPairs } from './config';
+import { getPair, listPairs, type Pair } from './config';
+import { findManagedComment, updatePinnedComment } from './pinnedComment';
 
 export async function choosePair(postId: T3): Promise<UiResponse> {
   const pairs = await listPairs();
@@ -60,6 +61,33 @@ export async function submitPair(data: unknown, postId: T3 | undefined): Promise
   if (claimed !== 'OK') {
     return { showToast: 'This form was already submitted. Check the post before opening the action again.' };
   }
+  const lock = `apply-lock:${postId}`;
+  const acquired = await redis.set(lock, requestId, { nx: true, expiration: new Date(Date.now() + 5 * 60_000) });
+  if (acquired !== 'OK') return { showToast: 'Another flair and comment action is running on this post. Try again shortly.' };
+  try {
+    const managed = await findManagedComment(postId);
+    if ('showToast' in managed) return managed;
+    // Discovery may page through a large thread on the first application.
+    if (await redis.get(lock) !== requestId) return { showToast: 'The action expired while checking this post. Reopen it and try again.' };
+    return await applyToPost(postId, subredditName, pair, managed.comment);
+  } finally {
+    // If this lease expired, a slower handler must not release its successor's lock.
+    try {
+      const txn = await redis.watch(lock);
+      if (await redis.get(lock) === requestId) {
+        await txn.multi();
+        await txn.del(lock);
+        await txn.exec();
+      } else {
+        await txn.unwatch();
+      }
+    } catch (error) {
+      console.error('Could not release the flair and comment lock', postId, error);
+    }
+  }
+}
+
+async function applyToPost(postId: T3, subredditName: string, pair: Pair, existing?: Comment): Promise<UiResponse> {
   try {
     await reddit.setPostFlair({ subredditName, postId, flairTemplateId: pair.flairTemplateId });
     // The SDK's flair setter discards the Reddit JSON status, including validation errors.
@@ -71,10 +99,5 @@ export async function submitPair(data: unknown, postId: T3 | undefined): Promise
     return { showToast: 'Reddit did not confirm the flair change. No comment was sent. Check the post before reopening.' };
   }
 
-  try {
-    await reddit.submitComment({ id: postId, text: pair.markdown, runAs: 'APP' });
-  } catch {
-    return { showToast: 'Flair applied. Reddit did not confirm the comment. Check the post before reopening.' };
-  }
-  return { showToast: 'Flair applied and bot comment posted.' };
+  return updatePinnedComment(postId, pair.markdown, existing);
 }
