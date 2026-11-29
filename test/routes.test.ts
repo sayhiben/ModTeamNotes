@@ -18,9 +18,6 @@ const sdk = vi.hoisted(() => ({
   redis: { hGetAll: vi.fn(), hGet: vi.fn(), watch: vi.fn(), set: vi.fn(), get: vi.fn() },
 }));
 vi.mock('@devvit/web/server', () => sdk);
-vi.mock('@devvit/shared-types/server/get-devvit-config.js', () => ({
-  getDevvitConfig: () => ({ use: () => ({ Comments: sdk.reddit.getComments }) }),
-}));
 
 const endpoints = [
   ...manifest.menu.items.map((item) => item.endpoint),
@@ -66,7 +63,7 @@ beforeEach(() => {
   sdk.reddit.getModerators.mockReturnValue({ all: async () => [{ id: 't2_mod', moderatorInfo: { modPermissions: ['all'] } }] });
   sdk.reddit.getPostFlairTemplates.mockResolvedValue([{ id: 'flair', text: 'News' }]);
   sdk.reddit.getPostById.mockResolvedValue({ flair: { templateId: 'flair' } });
-  sdk.reddit.getComments.mockResolvedValue({ listings: [{}, { data: { children: [] } }] });
+  sdk.reddit.getComments.mockReturnValue([]);
   sdk.reddit.submitComment.mockImplementation(async () => ({
     id: 't1_bot', stickied: false,
     async distinguish(this: { stickied: boolean }, pin: boolean) { this.stickied = pin; },

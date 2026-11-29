@@ -14,13 +14,13 @@ Open the subreddit's menu and choose the action you need.
 
 ## Apply a pair
 
-Open the post's menu, select **Apply flair and comment**, choose the pair by name, and select **Apply**. The first application pins a comment from the app account. Applying a different pair edits that comment in place, preserving its link and replies. Reapplying identical Markdown skips the edit. If the app comment was unpinned, the action pins it again.
+Open the post’s menu, select **Apply flair and comment**, choose a saved pair, and select **Apply**.
 
-Apply checks the saved comment ID directly, even when the comment has been unpinned or downvoted. When the ID is missing or the comment was removed, the app checks up to 25 top-level comments sorted by **Top**. This also locates the current pin. On a larger thread, it can look at the app account’s 100 newest comments to find an earlier reply on this post. These lookups leave the thread’s suggested sort unchanged.
+- If the app’s comment is pinned, Apply edits it in place, preserving its link and replies. An identical comment needs no edit.
+- If the pin slot is empty, Apply posts and pins a new comment. If you previously unpinned an app comment, you can remove the old copy manually.
+- If another account’s comment is pinned, Apply leaves both the pin and the flair alone. Unpin that comment first if you want the app to use the slot.
 
-If the available history ends before the app can establish whether an older reply exists, Apply keeps the selected pair open. Paste the existing app comment’s full Reddit permalink or ID to reuse it. If you’ve checked the post and it needs a new comment, select the creation checkbox and confirm. Apply checks again before changing the flair and preserves a pin it finds from another account.
-
-If Reddit times out during submission, the app also checks its recent comments and gives the submitted reply time to appear. If Reddit explicitly rejects the comment, you can correct the pair and retry immediately.
+Apply checks only the first top-level comment in Reddit’s **Top** order. If Reddit times out during submission or pinning, check the post before retrying. A submitted comment may have been left unpinned.
 
 ## Development
 
