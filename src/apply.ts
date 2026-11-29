@@ -7,7 +7,7 @@ import { findManagedComment, updatePinnedComment } from './pinnedComment';
 export async function choosePair(postId: T3): Promise<UiResponse> {
   const pairs = await listPairs();
   if (!pairs.length) {
-    return { showToast: 'Save a flair and comment pair in the subreddit menu first.' };
+    return { showToast: 'Choose “Add flair and comment pair” in the subreddit menu first.' };
   }
   const requestId = randomUUID();
   const options = pairs.map(({ id, revision, label }) => ({
@@ -34,6 +34,7 @@ export async function choosePair(postId: T3): Promise<UiResponse> {
 }
 
 export async function submitPair(data: unknown, postId: T3 | undefined): Promise<UiResponse> {
+  const discoveryDeadline = Date.now() + 12_000;
   if (!postId || !context.subredditName) {
     return { showToast: 'Reopen this action from the post you want to update.' };
   }
@@ -52,7 +53,7 @@ export async function submitPair(data: unknown, postId: T3 | undefined): Promise
   const { subredditName } = context;
   const templates = await reddit.getPostFlairTemplates(subredditName);
   if (!templates.some((template) => template.id === pair.flairTemplateId)) {
-    return { showToast: 'The saved flair template is gone. Choose another in the subreddit menu.' };
+    return { showToast: 'The saved flair template is gone. Choose “Edit flair and comment pair” in the subreddit menu to replace it.' };
   }
   // The claim outlives Devvit's ten-minute moderator form, so a replay cannot post twice.
   const claimed = await redis.set(`apply:${postId}:${requestId}`, '1', {
@@ -65,7 +66,7 @@ export async function submitPair(data: unknown, postId: T3 | undefined): Promise
   const acquired = await redis.set(lock, requestId, { nx: true, expiration: new Date(Date.now() + 5 * 60_000) });
   if (acquired !== 'OK') return { showToast: 'Another flair and comment action is running on this post. Try again shortly.' };
   try {
-    const managed = await findManagedComment(postId);
+    const managed = await findManagedComment(postId, discoveryDeadline);
     if ('showToast' in managed) return managed;
     // Discovery may page through a large thread on the first application.
     if (await redis.get(lock) !== requestId) return { showToast: 'The action expired while checking this post. Reopen it and try again.' };

@@ -20,6 +20,10 @@ function pairsKey(): string {
   return `pairs:${context.subredditId}`;
 }
 
+function draftKey(id: string): string {
+  return `pair-draft:${context.subredditId}:${id}`;
+}
+
 export async function listPairs(): Promise<Pair[]> {
   const rows = await redis.hGetAll(pairsKey());
   return Object.values(rows)
@@ -40,22 +44,32 @@ function selection(field: unknown): string {
   return Array.isArray(field) && field.length === 1 && typeof field[0] === 'string' ? field[0] : '';
 }
 
-async function editor(pair?: Pair, nameError?: string): Promise<UiResponse> {
+export async function pairEditor(pair?: Pair, nameError?: string): Promise<UiResponse> {
   const templates = await reddit.getPostFlairTemplates(context.subredditName);
   if (!templates.length) {
     return { showToast: 'Create a post flair in Mod Tools, then open this action again.' };
   }
 
   // Native forms return declared field values. Carry the edit revision in the selected option.
-  const row = `${pair?.id ?? randomUUID()}:${pair?.revision ?? 'new'}`;
+  const id = pair?.id ?? randomUUID();
+  const revision = pair?.revision ?? 'new';
+  if (revision === 'new') {
+    // A reopened name conflict can extend its own draft, but cannot revive a consumed one.
+    const issued = await redis.set(draftKey(id), '1', {
+      expiration: new Date(Date.now() + 15 * 60_000), ...(pair ? { xx: true } : { nx: true }),
+    });
+    if (issued !== 'OK') return stale;
+  }
+  const row = `${id}:${revision}`;
   const options = templates.map(({ id, text }) => ({ value: `${row}:${id}`, label: text || id }));
   const savedFlair = pair && templates.some(({ id }) => id === pair.flairTemplateId);
   return {
     showForm: {
       name: 'editPair',
       form: {
-        title: pair && pair.revision !== 'new' ? 'Edit flair and comment' : 'Add flair and comment',
-        acceptLabel: 'Save pair',
+        title: pair && revision !== 'new' ? `Edit “${pair.label}”` : 'Add flair and comment pair',
+        acceptLabel: revision === 'new' ? 'Save pair' : 'Save changes',
+        cancelLabel: 'Cancel',
         fields: [
           {
             type: 'string', name: 'label', label: 'Pair name', required: true,
@@ -78,27 +92,26 @@ async function editor(pair?: Pair, nameError?: string): Promise<UiResponse> {
   };
 }
 
-export async function configure(): Promise<UiResponse> {
+export async function chooseSavedPair(action: 'edit' | 'delete'): Promise<UiResponse> {
   const pairs = await listPairs();
-  if (!pairs.length) return editor();
+  if (!pairs.length) {
+    return { showToast: `There are no saved pairs to ${action}. Choose “Add flair and comment pair” in the subreddit menu.` };
+  }
+  if (action === 'edit' && pairs.length === 1) return pairEditor(pairs[0]);
+  const deleting = action === 'delete';
   return {
     showForm: {
-      name: 'managePairs',
+      name: deleting ? 'deletePair' : 'managePairs',
       form: {
-        title: 'Manage flair and comment pairs',
-        acceptLabel: 'Continue',
-        fields: [
-          {
-            type: 'select', name: 'pair', label: 'Add or edit a pair', required: true,
-            options: [
-              { label: 'Add a new pair', value: 'new' },
-              ...pairs.map(({ id, revision, label }) => ({ label, value: `${id}:${revision}` })),
-            ],
-          },
-          {
-            type: 'boolean', name: 'remove', label: 'Delete the selected pair', defaultValue: false,
-          },
-        ],
+        title: deleting ? 'Delete flair and comment pair' : 'Edit flair and comment pair',
+        ...(deleting && { description: 'Deleting the selected pair removes it from this community’s Apply menu.' }),
+        acceptLabel: deleting ? 'Delete pair' : 'Open editor',
+        cancelLabel: 'Cancel',
+        fields: [{
+          type: 'select', name: deleting ? 'pairToDelete' : 'pair',
+          label: deleting ? 'Pair to delete' : 'Pair to edit', required: true, defaultValue: [],
+          options: pairs.map(({ id, revision, label }) => ({ label, value: `${id}:${revision}` })),
+        }],
       },
     },
   };
@@ -107,10 +120,12 @@ export async function configure(): Promise<UiResponse> {
 // Watch the whole hash so two forms cannot claim the same name on different rows.
 async function changePair(id: string, revision: string | undefined, replacement?: Pair): Promise<UiResponse> {
   const key = pairsKey();
-  const txn = await redis.watch(key);
+  const draft = revision === undefined ? draftKey(id) : undefined;
+  const txn = draft ? await redis.watch(key, draft) : await redis.watch(key);
   const pairs = await listPairs();
   const current = pairs.find((pair) => pair.id === id);
-  if (current?.revision !== revision) {
+  const label = replacement?.label ?? current?.label;
+  if (!label || current?.revision !== revision || (draft && await redis.get(draft) !== '1')) {
     await txn.unwatch();
     return stale;
   }
@@ -118,7 +133,7 @@ async function changePair(id: string, revision: string | undefined, replacement?
     const name = replacement.label.toLowerCase();
     if (pairs.some((pair) => pair.id !== id && pair.label.trim().toLowerCase() === name)) {
       await txn.unwatch();
-      return editor(
+      return pairEditor(
         { ...replacement, revision: revision ?? 'new' },
         'A pair with this name already exists. Choose a different name.',
       );
@@ -127,27 +142,37 @@ async function changePair(id: string, revision: string | undefined, replacement?
   await txn.multi();
   if (replacement) {
     await txn.hSet(key, { [id]: JSON.stringify(replacement) });
+    if (draft) await txn.del(draft);
   } else {
     await txn.hDel(key, [id]);
   }
   const [result] = await txn.exec();
   if (typeof result !== 'number') return stale;
-  return { showToast: replacement ? 'Saved the flair and comment pair.' : 'Deleted the pair.' };
+  return { showToast: replacement ? `Saved “${label}”.` : `Deleted “${label}”.` };
 }
 
-export async function configureManage(data: unknown): Promise<UiResponse> {
+function selectedPair(field: unknown) {
+  const [id, revision, extra] = selection(field).split(':');
+  if (isId(id) && isId(revision) && extra === undefined) return { id, revision };
+}
+
+export async function editSelectedPair(data: unknown): Promise<UiResponse> {
   const fields = formFields(data);
-  const chosen = selection(fields.pair);
-  if (chosen === 'new') {
-    return fields.remove === true ? { showToast: 'Select a saved pair to delete.' } : editor();
+  // A management form opened before the menu update can still be submitted.
+  if (fields.remove === true) {
+    return { showToast: 'Choose “Delete flair and comment pair” in the subreddit menu to confirm deletion.' };
   }
-  const [id, revision, extra] = chosen.split(':');
-  if (!isId(id) || !isId(revision) || extra !== undefined) {
-    return { showToast: 'Select a saved pair or add a new one.' };
-  }
-  if (fields.remove === true) return changePair(id, revision);
-  const pair = await getPair(id);
-  return pair ? editor(pair) : stale;
+  if (selection(fields.pair) === 'new') return pairEditor();
+  const chosen = selectedPair(fields.pair);
+  if (!chosen) return { showToast: 'Select a saved pair to edit.' };
+  const pair = await getPair(chosen.id);
+  return pair?.revision === chosen.revision ? pairEditor(pair) : stale;
+}
+
+export async function deleteSelectedPair(data: unknown): Promise<UiResponse> {
+  const chosen = selectedPair(formFields(data).pairToDelete);
+  if (!chosen) return { showToast: 'Select a saved pair to delete.' };
+  return changePair(chosen.id, chosen.revision);
 }
 
 export async function configureSave(data: unknown): Promise<UiResponse> {
