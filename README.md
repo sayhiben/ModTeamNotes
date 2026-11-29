@@ -16,9 +16,11 @@ Open the subreddit's menu and choose the action you need.
 
 Open the post's menu, select **Apply flair and comment**, choose the pair by name, and select **Apply**. The first application pins a comment from the app account. Applying a different pair edits that comment in place, preserving its link and replies. Reapplying identical Markdown skips the edit. If the app comment was unpinned, the action pins it again.
 
-The app can adopt one of its existing top-level comments, including a reply created by an earlier version. If its comment was deleted or removed, the next application can create a replacement. When another account already has a pinned comment, the moderator sees a notice before the flair changes. If Reddit times out during creation, a retry checks the thread for the submitted comment before attempting a replacement.
+Apply checks the saved comment ID directly, even when the comment has been unpinned or downvoted. When the ID is missing or the comment was removed, the app checks up to 25 top-level comments sorted by **Top**. This also locates the current pin. On a larger thread, it can look at the app account’s 100 newest comments to find an earlier reply on this post. These lookups leave the thread’s suggested sort unchanged.
 
-On a large thread, the app may show how many comments remain to check. Reopen **Apply flair and comment** to continue from the saved position. The app applies the selected pair once discovery finishes. If Reddit explicitly rejects a comment, you can correct the pair and retry immediately.
+If the available history ends before the app can establish whether an older reply exists, Apply keeps the selected pair open. Paste the existing app comment’s full Reddit permalink or ID to reuse it. If you’ve checked the post and it needs a new comment, select the creation checkbox and confirm. Apply checks again before changing the flair and preserves a pin it finds from another account.
+
+If Reddit times out during submission, the app also checks its recent comments and gives the submitted reply time to appear. If Reddit explicitly rejects the comment, you can correct the pair and retry immediately.
 
 ## Development
 

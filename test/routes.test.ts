@@ -197,6 +197,19 @@ it('requires an explicit named selection on Delete and removes only that pair fr
   expect(sdk.reddit.submitComment).not.toHaveBeenCalled();
 });
 
+it('keeps the original Apply index and dispatches cached Edit and Apply menus by location', async () => {
+  const slots = manifest.menu.items;
+  expect(slots[1]?.endpoint).toBe('/internal/menu/apply');
+  expect(slots[2]?.endpoint).toBe('/internal/menu/delete');
+  await addPair('Notice', 'Moderator comment');
+  for (const index of [1, 3]) {
+    const path = slots[index]!.endpoint;
+    expect((await request(path, postMenu)).showForm?.name).toBe('applyPair');
+    expect((await request(path, communityMenu)).showForm?.name).toBe('editPair');
+  }
+  expect(sdk.reddit.setPostFlair).not.toHaveBeenCalled();
+});
+
 it('refuses conflicting menu and form targets before reading pairs or changing a post', async () => {
   sdk.context.postId = 't3_other';
   expect((await request('/internal/menu/apply', postMenu)).showToast).toMatch(/from the post/i);

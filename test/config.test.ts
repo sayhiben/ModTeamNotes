@@ -121,6 +121,29 @@ it('prevents concurrent adds from claiming one pair name', async () => {
   expect((await listPairs()).map((p) => p.label)).toEqual(['Notice']);
 });
 
+it('recovers an unkeyed legacy Add without saving until the moderator confirms', async () => {
+  const original = (await newForm()).flair[0]!;
+  const legacy = { label: 'Older draft', markdown, flair: [original.replace(':draft:', ':new:')] };
+  drafts.clear();
+  const recovered = await configureSave(legacy);
+  const issued = option(recovered, 'flair', 'Announcement');
+  expect(issued.split(':')[0]).not.toBe(original.split(':')[0]);
+  expect(recovered.showForm?.form.fields).toMatchObject([
+    { defaultValue: legacy.label }, { defaultValue: [issued] }, { defaultValue: markdown },
+  ]);
+  expect(await listPairs()).toEqual([]);
+  await configureSave({ ...legacy, flair: [issued] });
+  expect(await listPairs()).toMatchObject([{ label: legacy.label, markdown }]);
+});
+
+it('still accepts live keyed Add forms issued by the previous version', async () => {
+  const form = await newForm();
+  form.flair = form.flair.map(value => value.replace(':draft:', ':new:'));
+  expect((await configureSave(form)).showToast).toMatch(/Saved/);
+  expect((await configureSave(form)).showToast).toMatch(/changed/);
+  expect(await listPairs()).toHaveLength(1);
+});
+
 it('consumes a create form atomically and keeps its deleted pair from returning', async () => {
   const create = await newForm();
   await configureSave(create);

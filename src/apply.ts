@@ -33,12 +33,37 @@ export async function choosePair(postId: T3): Promise<UiResponse> {
   };
 }
 
+function recoveryForm(pair: Pair, value: string, description: string, reference: string): UiResponse {
+  return {
+    showForm: {
+      name: 'applyPair',
+      form: {
+        title: 'Find existing app comment', description, acceptLabel: 'Apply', cancelLabel: 'Cancel',
+        fields: [
+          {
+            type: 'select', name: 'pair', label: 'Saved pair', required: true,
+            options: [{ label: pair.label, value }], defaultValue: [value],
+          },
+          {
+            type: 'string', name: 'commentReference', label: 'Existing app comment permalink or ID',
+            defaultValue: reference,
+          },
+          {
+            type: 'boolean', name: 'confirmCreate', label: 'I checked the post. Create a new app comment.',
+            defaultValue: false,
+          },
+        ],
+      },
+    },
+  };
+}
+
 export async function submitPair(data: unknown, postId: T3 | undefined): Promise<UiResponse> {
-  const discoveryDeadline = Date.now() + 12_000;
   if (!postId || !context.subredditName) {
     return { showToast: 'Reopen this action from the post you want to update.' };
   }
-  const selected = data && typeof data === 'object' && 'pair' in data ? data.pair : undefined;
+  const fields = data && typeof data === 'object' ? data : {};
+  const selected = 'pair' in fields ? fields.pair : undefined;
   if (!Array.isArray(selected) || selected.length !== 1 || typeof selected[0] !== 'string') {
     return { showToast: 'Choose one saved pair.' };
   }
@@ -55,27 +80,29 @@ export async function submitPair(data: unknown, postId: T3 | undefined): Promise
   if (!templates.some((template) => template.id === pair.flairTemplateId)) {
     return { showToast: 'The saved flair template is gone. Choose “Edit flair and comment pair” in the subreddit menu to replace it.' };
   }
-  // The claim outlives Devvit's ten-minute moderator form, so a replay cannot post twice.
-  const claimed = await redis.set(`apply:${postId}:${requestId}`, '1', {
-    nx: true, expiration: new Date(Date.now() + 15 * 60_000),
-  });
-  if (claimed !== 'OK') {
-    return { showToast: 'This form was already submitted. Check the post before opening the action again.' };
-  }
+  const claim = `apply:${postId}:${requestId}`;
   const lock = `apply-lock:${postId}`;
-  const acquired = await redis.set(lock, requestId, { nx: true, expiration: new Date(Date.now() + 5 * 60_000) });
+  const owner = randomUUID();
+  const acquired = await redis.set(lock, owner, { nx: true, expiration: new Date(Date.now() + 5 * 60_000) });
   if (acquired !== 'OK') return { showToast: 'Another flair and comment action is running on this post. Try again shortly.' };
   try {
-    const managed = await findManagedComment(postId, discoveryDeadline);
+    const submitted = { showToast: 'This form was already submitted. Check the post before opening the action again.' };
+    if (await redis.get(claim)) return submitted;
+    const reference = 'commentReference' in fields && typeof fields.commentReference === 'string' ? fields.commentReference.trim() : '';
+    const confirmCreate = 'confirmCreate' in fields && fields.confirmCreate === true;
+    const managed = await findManagedComment(postId, reference, confirmCreate);
     if ('showToast' in managed) return managed;
-    // Discovery may page through a large thread on the first application.
-    if (await redis.get(lock) !== requestId) return { showToast: 'The action expired while checking this post. Reopen it and try again.' };
+    if ('recovery' in managed) return recoveryForm(pair, selected[0], managed.recovery, reference);
+    if (await redis.get(lock) !== owner) return { showToast: 'The action expired while checking this post. Reopen it and try again.' };
+    // Claim only when ready to write. A busy post or a recovery form can be retried.
+    const claimed = await redis.set(claim, '1', { nx: true, expiration: new Date(Date.now() + 15 * 60_000) });
+    if (claimed !== 'OK') return submitted;
     return await applyToPost(postId, subredditName, pair, managed.comment);
   } finally {
     // If this lease expired, a slower handler must not release its successor's lock.
     try {
       const txn = await redis.watch(lock);
-      if (await redis.get(lock) === requestId) {
+      if (await redis.get(lock) === owner) {
         await txn.multi();
         await txn.del(lock);
         await txn.exec();
