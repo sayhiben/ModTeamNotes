@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { choosePair, submitPair } from '../src/apply';
+import { choosePair, reviewPair, submitPair } from '../src/apply';
+import { option } from './form';
 import { redis, resetRedis } from './redis';
 
 const sdk = vi.hoisted(() => ({
@@ -38,14 +39,22 @@ function topComment() {
 
 async function picker() {
   const { showForm } = await choosePair(postId);
-  expect(showForm?.name).toBe('applyPair');
+  expect(showForm?.name).toBe('reviewPair');
   const field = showForm?.form.fields[0];
   if (field?.type !== 'select') throw new Error('Expected pair selector');
   return field.options;
 }
 
+async function review(token: string) {
+  const { showForm } = await reviewPair({ pair: [token] }, postId);
+  expect(showForm?.name).toBe('applyPair');
+  const [flair, markdown] = showForm!.form.fields;
+  if (flair?.type !== 'select' || markdown?.type !== 'paragraph') throw new Error('Missing review fields');
+  return { flair: flair.defaultValue!, markdown: markdown.defaultValue! };
+}
+
 async function select(index = 0) {
-  return { pair: [(await picker())[index]!.value] };
+  return review((await picker())[index]!.value);
 }
 
 beforeEach(() => {
@@ -69,7 +78,8 @@ afterEach(() => { vi.useRealTimers(); });
 it('shows the available pairs and applies exactly the selected one as the app', async () => {
   const options = await picker();
   expect(options.map(({ label }) => label)).toEqual(['Update', 'Transit']);
-  const data = { pair: [options[1]!.value] };
+  const data = await review(options[1]!.value);
+  expect(data.markdown).toBe(second.markdown);
   expect((await submitPair(data, postId)).showToast).toMatch(/pinned app comment is up to date/);
   expect(thread[0]?.distinguish).toHaveBeenCalledWith(true);
   expect(sdk.reddit.setPostFlair).toHaveBeenCalledWith({
@@ -82,9 +92,9 @@ it('shows the available pairs and applies exactly the selected one as the app', 
 
 it('suppresses concurrent submissions and replays from the same picker', async () => {
   const options = await picker();
-  const data = { pair: [options[0]!.value] };
+  const data = await review(options[0]!.value);
   await Promise.all([submitPair(data, postId), submitPair(data, postId)]);
-  const changedSelection = { pair: [options[1]!.value] };
+  const changedSelection = await review(options[1]!.value);
   expect((await submitPair(changedSelection, postId)).showToast).toMatch(/already submitted/);
   expect(sdk.reddit.setPostFlair).toHaveBeenCalledTimes(1);
   expect(sdk.reddit.submitComment).toHaveBeenCalledTimes(1);
@@ -272,14 +282,45 @@ it('directs moderators to configuration when there are no saved pairs', async ()
   expect((await choosePair(postId)).showToast).toMatch(/Add flair and comment pair/);
 });
 
+it('lets a moderator replace a deleted default flair and edit an existing pinned comment', async () => {
+  pairs.listPairs.mockResolvedValue([pair]);
+  sdk.reddit.getPostFlairTemplates.mockResolvedValue([{ id: 'new-flair', text: 'New flair' }]);
+  const form = await choosePair(postId);
+  expect(form.showForm?.form.fields).toMatchObject([
+    { defaultValue: [], helpText: expect.stringMatching(/replacement/) }, { defaultValue: pair.markdown },
+  ]);
+  const pinned = makeComment('t1_app', 'Prior text');
+  pinned.stickied = true;
+  thread.push(pinned);
+  sdk.reddit.getPostById.mockResolvedValue({ flair: { templateId: 'new-flair' } });
+  const markdown = '    one-off code block\n';
+  const result = await submitPair({ flair: [option(form, 'flair', 'New flair')], markdown }, postId);
+  expect(result.showToast).toMatch(/up to date/);
+  expect(pinned.edit).toHaveBeenCalledWith({ text: markdown });
+  expect(sdk.reddit.submitComment).not.toHaveBeenCalled();
+});
+
+it('rejects invalid review fields before claiming the form or changing the post', async () => {
+  const valid = await select();
+  for (const markdown of [undefined, ' \n ', '🌲'.repeat(10_001)]) {
+    expect((await submitPair({ ...valid, markdown }, postId)).showToast).toBeTruthy();
+  }
+  expect((await submitPair({ ...valid, flair: [...valid.flair, ...valid.flair] }, postId)).showToast).toMatch(/Select one/);
+  expect(redis.set).not.toHaveBeenCalled();
+  expect(sdk.reddit.setPostFlair).not.toHaveBeenCalled();
+  expect(sdk.reddit.submitComment).not.toHaveBeenCalled();
+  expect((await submitPair(valid, postId)).showToast).toMatch(/up to date/);
+});
+
 it('rejects missing or mismatched post context and malformed selections', async () => {
   const data = await select();
+  pairs.getPair.mockClear();
   expect((await submitPair(data, undefined)).showToast).toMatch(/Reopen/);
   expect((await submitPair(data, 't3_other')).showToast).toMatch(/Reopen/);
-  expect((await submitPair({ pair: [] }, postId)).showToast).toMatch(/Choose one/);
-  const malformed = data.pair[0]!.split('|');
-  malformed[3] = 'x'.repeat(36);
-  expect((await submitPair({ pair: [malformed.join('|')] }, postId)).showToast).toMatch(/Reopen/);
+  expect((await submitPair({ flair: [] }, postId)).showToast).toMatch(/Select one/);
+  const malformed = data.flair[0]!.split('|');
+  malformed[3] = 'x'.repeat(36) + ':flair-1';
+  expect((await submitPair({ ...data, flair: [malformed.join('|')] }, postId)).showToast).toMatch(/Reopen/);
   expect(pairs.getPair).not.toHaveBeenCalled();
 });
 
@@ -289,7 +330,7 @@ it('rejects stale pairs and deleted flair templates before claiming the form', a
   expect((await submitPair(data, postId)).showToast).toMatch(/changed or deleted/);
   expect((await submitPair(data, postId)).showToast).toMatch(/changed or deleted/);
   sdk.reddit.getPostFlairTemplates.mockResolvedValue([]);
-  expect((await submitPair(data, postId)).showToast).toMatch(/template is gone/);
+  expect((await submitPair(data, postId)).showToast).toMatch(/no longer available/);
   expect(redis.set).not.toHaveBeenCalled();
   expect(sdk.reddit.setPostFlair).not.toHaveBeenCalled();
 });

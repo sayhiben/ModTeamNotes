@@ -133,13 +133,29 @@ it.each(authorizedRoles)('routes menus and forms through an app comment with $pe
 
   sdk.context.postId = postMenu.targetId;
   const choose = await request('/internal/menu/apply', postMenu);
-  expect(choose.showForm?.name).toBe('applyPair');
-  const result = await request(manifest.forms.applyPair, { pair: [option(choose, 'pair', 'News update')] });
+  expect(choose.showForm?.name).toBe('reviewPair');
+  sdk.reddit.getPostFlairTemplates.mockResolvedValue([{ id: 'flair', text: 'News' }, { id: 'events', text: 'Events' }]);
+  const selection = { pair: [option(choose, 'pair', 'News update')] };
+  const review = await request(manifest.forms.reviewPair, selection);
+  expect(review.showForm?.name).toBe('applyPair');
+  expect(review.showForm?.form.fields).toMatchObject([
+    { defaultValue: [option(review, 'flair', 'News')] }, { defaultValue: updatedMarkdown },
+  ]);
+  expect(sdk.reddit.setPostFlair).not.toHaveBeenCalled();
+  expect(sdk.reddit.submitComment).not.toHaveBeenCalled();
+
+  const customMarkdown = '  **This post only**  \nMore details.\n';
+  sdk.reddit.getPostById.mockResolvedValue({ flair: { templateId: 'events' } });
+  const result = await request(manifest.forms.applyPair, { flair: [option(review, 'flair', 'Events')], markdown: customMarkdown });
   expect(result.showToast).toMatch(/pinned app comment is up to date/i);
   expect(sdk.reddit.setPostFlair).toHaveBeenCalledWith({
-    subredditName: 'example', postId: postMenu.targetId, flairTemplateId: 'flair',
+    subredditName: 'example', postId: postMenu.targetId, flairTemplateId: 'events',
   });
-  expect(sdk.reddit.submitComment).toHaveBeenCalledWith({ id: postMenu.targetId, text: updatedMarkdown, runAs: 'APP' });
+  expect(sdk.reddit.submitComment).toHaveBeenCalledWith({ id: postMenu.targetId, text: customMarkdown, runAs: 'APP' });
+  const next = await request(manifest.forms.reviewPair, selection);
+  expect(next.showForm?.form.fields).toMatchObject([
+    { defaultValue: [option(next, 'flair', 'News')] }, { defaultValue: updatedMarkdown },
+  ]);
 });
 
 it('requires an explicit named selection on Delete and removes only that pair from Apply', async () => {
@@ -156,8 +172,10 @@ it('requires an explicit named selection on Delete and removes only that pair fr
   expect((await request(manifest.forms.deletePair, { pairToDelete: [] })).showToast).toMatch(/Select a saved pair/);
   expect(option(await request('/internal/menu/apply', postMenu), 'pair', 'Reminder')).toBeTruthy();
   expect((await request(manifest.forms.deletePair, { pairToDelete: [target] })).showToast).toBe('Deleted “Reminder”.');
-  expect((await request('/internal/menu/apply', postMenu)).showForm?.form.fields[0]).toMatchObject({
-    options: [{ label: 'Notice' }],
+  const remaining = await request('/internal/menu/apply', postMenu);
+  expect(remaining.showForm?.name).toBe('applyPair');
+  expect(remaining.showForm?.form).toMatchObject({
+    title: 'Apply “Notice”', fields: [{ defaultValue: [option(remaining, 'flair', 'News')] }, { defaultValue: 'First' }],
   });
   const last = await subredditMenu('Delete flair and comment pair');
   expect(last.showForm?.form.fields[0]).toMatchObject({ defaultValue: [], options: [{ label: 'Notice' }] });
@@ -175,10 +193,9 @@ it('rejects Edit and Apply when opened on the wrong target', async () => {
 it('refuses conflicting menu and form targets before reading pairs or changing a post', async () => {
   sdk.context.postId = 't3_other';
   expect((await request('/internal/menu/apply', postMenu)).showToast).toMatch(/from the post/i);
-  const selected = {
-    pair: [[postMenu.targetId, randomUUID(), randomUUID(), randomUUID()].join('|')],
-    postId: postMenu.targetId,
-  };
+  const token = [postMenu.targetId, randomUUID(), randomUUID(), randomUUID()].join('|');
+  expect((await request(manifest.forms.reviewPair, { pair: [token] })).showToast).toMatch(/reopen/i);
+  const selected = { flair: [token + ':flair'], markdown: 'Notice', postId: postMenu.targetId };
   expect((await request(manifest.forms.applyPair, selected)).showToast).toMatch(/reopen/i);
   sdk.context.postId = undefined;
   expect((await request(manifest.forms.applyPair, selected)).showToast).toMatch(/reopen/i);

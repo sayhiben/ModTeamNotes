@@ -34,7 +34,7 @@
       },
       {
         "label": "Apply flair and comment",
-        "description": "Apply the saved flair and update this post's pinned app comment.",
+        "description": "Review the flair and pinned comment for this post.",
         "location": "post",
         "forUserType": "moderator",
         "endpoint": "/internal/menu/apply"
@@ -44,6 +44,7 @@
   "forms": {
     "editPair": "/internal/form/edit",
     "savePair": "/internal/form/save",
+    "reviewPair": "/internal/form/review",
     "applyPair": "/internal/form/apply",
     "deletePair": "/internal/form/delete"
   },
