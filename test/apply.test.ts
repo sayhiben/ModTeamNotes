@@ -5,15 +5,12 @@ const sdk = vi.hoisted(() => ({
   context: { subredditName: 'example', appSlug: 'example-app' },
   reddit: {
     getPostFlairTemplates: vi.fn(), setPostFlair: vi.fn(), getPostById: vi.fn(),
-    comments: vi.fn(), history: vi.fn(), getCommentById: vi.fn(), submitComment: vi.fn(),
+    getComments: vi.fn(), submitComment: vi.fn(),
   },
-  redis: { set: vi.fn(), get: vi.fn(), del: vi.fn(), watch: vi.fn() },
+  redis: { set: vi.fn(), get: vi.fn(), watch: vi.fn() },
 }));
 const config = vi.hoisted(() => ({ listPairs: vi.fn(), getPair: vi.fn() }));
 vi.mock('@devvit/web/server', () => sdk);
-vi.mock('@devvit/shared-types/server/get-devvit-config.js', () => ({
-  getDevvitConfig: () => ({ use: () => ({ Comments: sdk.reddit.comments, UserWhere: sdk.reddit.history }) }),
-}));
 vi.mock('../src/config', () => config);
 
 const postId = 't3_abc';
@@ -33,22 +30,10 @@ function makeComment(id: string, body: string, authorName = 'example-app') {
 const thread: ReturnType<typeof makeComment>[] = [];
 const store = new Map<string, string>();
 
-function redditThing(comment: ReturnType<typeof makeComment>) {
-  return { kind: 't1', data: {
-    name: comment.id, linkId: comment.postId, parentId: comment.parentId, author: comment.authorName,
-    stickied: comment.stickied, removed: comment.removed, spam: comment.spam,
-  } };
-}
-
-function topListing({ limit }: { limit: number }) {
-  const visible = thread.filter(c => !c.removed && !c.spam && c.parentId === postId)
-    .sort((a, b) => Number(b.stickied) - Number(a.stickied));
-  const rest = visible.slice(limit).map(c => c.id.slice(3));
-  const children = [
-    ...visible.slice(0, limit).map(redditThing),
-    ...(rest.length ? [{ kind: 'more', data: { parentId: postId, children: rest } }] : []),
-  ];
-  return { listings: [{ data: { children: [{ data: { createdUtc: 100 } }] } }, { data: { children } }] };
+function topComment() {
+  const visible = thread.filter(c => !c.removed && !c.spam && c.parentId === postId);
+  const first = visible.find(c => c.stickied) ?? visible[0];
+  return first ? [first] : [];
 }
 
 async function picker() {
@@ -71,22 +56,13 @@ beforeEach(() => {
   sdk.reddit.getPostById.mockResolvedValue({ flair: { templateId: pair.flairTemplateId } });
   thread.length = 0;
   store.clear();
-  sdk.reddit.comments.mockImplementation(topListing);
-  sdk.reddit.history.mockImplementation(() => ({
-    data: { children: thread.filter(c => c.authorName.toLowerCase() === 'example-app').map(redditThing) },
-  }));
-  sdk.reddit.getCommentById.mockImplementation(async (id: string) => {
-    const comment = thread.find(c => c.id === id);
-    if (!comment) throw new Error('not found');
-    return comment;
-  });
+  sdk.reddit.getComments.mockImplementation(topComment);
   sdk.reddit.submitComment.mockImplementation(async ({ text }: { text: string }) => {
     const comment = makeComment('t1_' + thread.length, text);
     thread.push(comment);
     return comment;
   });
   sdk.redis.get.mockImplementation((key: string) => store.get(key));
-  sdk.redis.del.mockImplementation((key: string) => store.delete(key));
   sdk.redis.set.mockImplementation((key: string, value: string, options?: { nx?: boolean }) => {
     if (options?.nx && store.has(key)) return '';
     store.set(key, value);
@@ -133,7 +109,9 @@ it('keeps one pinned comment through A, B, A and an identical reapplication', as
   expect(thread[0]).toMatchObject({ body: pair.markdown, stickied: true });
   expect(thread[0]!.edit.mock.calls.map(([request]) => request.text)).toEqual([second.markdown, pair.markdown]);
   expect(thread[0]!.distinguish).toHaveBeenCalledTimes(1);
-  expect(sdk.reddit.comments.mock.calls.map(([request]) => request.limit)).toEqual([25, 1, 1, 1, 1]);
+  for (const [options] of sdk.reddit.getComments.mock.calls) {
+    expect(options).toEqual({ postId, sort: 'top', depth: 1, pageSize: 1, limit: 1 });
+  }
 });
 
 it('serializes separate pickers before either flair and comment can race', async () => {
@@ -144,10 +122,10 @@ it('serializes separate pickers before either flair and comment can race', async
   expect(sdk.reddit.setPostFlair).toHaveBeenCalledTimes(1);
 });
 
-it('aborts if another action took over during discovery and leaves its lock intact', async () => {
-  sdk.reddit.comments.mockImplementationOnce(() => {
+it('aborts if another action took over during the pin lookup and leaves its lock intact', async () => {
+  sdk.reddit.getComments.mockImplementationOnce(() => {
     store.set('apply-lock:' + postId, 'new-holder');
-    return topListing({ limit: 25 });
+    return topComment();
   });
   expect((await submitPair(await select(), postId)).showToast).toMatch(/expired/);
   expect(store.get('apply-lock:' + postId)).toBe('new-holder');
@@ -155,17 +133,20 @@ it('aborts if another action took over during discovery and leaves its lock inta
   expect(sdk.reddit.submitComment).not.toHaveBeenCalled();
 });
 
-it('adopts an old app comment by author and parent, even when its text has changed', async () => {
-  const human = makeComment('t1_human', pair.markdown, 'human-mod');
-  const nested = { ...makeComment('t1_nested', second.markdown), parentId: 't1_human' };
-  const old = makeComment('t1_old', 'old Markdown', 'Example-App');
-  thread.push(human, nested, old);
+it('creates a fresh pin when the previous app comment was manually unpinned', async () => {
   await submitPair(await select(), postId);
-  expect(old).toMatchObject({ body: pair.markdown, stickied: true });
-  expect(old.edit).toHaveBeenCalledOnce();
-  expect(human.edit).not.toHaveBeenCalled();
-  expect(nested.edit).not.toHaveBeenCalled();
-  expect(sdk.reddit.submitComment).not.toHaveBeenCalled();
+  const old = thread[0]!;
+  old.stickied = false;
+  // Left by a previous release, including on posts where this is the top unpinned reply.
+  store.set('managed-comment:' + postId, old.id);
+  for (let i = 0; i < 900; i++) thread.push(makeComment(`t1_h${i}`, 'Discussion', 'human'));
+
+  expect((await submitPair(await select(1), postId)).showToast).toMatch(/up to date/);
+  expect(old).toMatchObject({ body: pair.markdown, stickied: false });
+  expect(old.edit).not.toHaveBeenCalled();
+  expect(old.distinguish).toHaveBeenCalledTimes(1);
+  expect(thread.at(-1)).toMatchObject({ body: second.markdown, stickied: true });
+  expect(sdk.reddit.submitComment).toHaveBeenCalledTimes(2);
 });
 
 it('prefers an existing app pin over another unpinned legacy reply', async () => {
@@ -188,7 +169,7 @@ it('keeps another account’s pin and the existing flair when the slot is occupi
   expect(sdk.reddit.submitComment).not.toHaveBeenCalled();
 });
 
-it('preserves a moderator pin added during comment submission and reuses the app reply on retry', async () => {
+it('preserves a moderator pin added during submission and creates a fresh reply after it is unpinned', async () => {
   const appComment = makeComment('t1_app', pair.markdown);
   const moderatorPin = makeComment('t1_notice', 'Emergency notice', 'human-mod');
   sdk.reddit.submitComment.mockImplementationOnce(() => {
@@ -196,13 +177,14 @@ it('preserves a moderator pin added during comment submission and reuses the app
     thread.push(appComment, moderatorPin);
     return appComment;
   });
-  expect((await submitPair(await select(), postId)).showToast).toMatch(/Flair applied.*pin was preserved/);
+  expect((await submitPair(await select(), postId)).showToast).toMatch(/Flair applied.*pinned comment changed/);
   expect(moderatorPin.stickied).toBe(true);
   expect(appComment.distinguish).not.toHaveBeenCalled();
   moderatorPin.stickied = false;
   expect((await submitPair(await select(), postId)).showToast).toMatch(/up to date/);
-  expect(appComment.distinguish).toHaveBeenCalledOnce();
-  expect(sdk.reddit.submitComment).toHaveBeenCalledOnce();
+  expect(appComment.distinguish).not.toHaveBeenCalled();
+  expect(thread.at(-1)?.stickied).toBe(true);
+  expect(sdk.reddit.submitComment).toHaveBeenCalledTimes(2);
 });
 
 it('rechecks the pin after editing a previously pinned app comment', async () => {
@@ -215,114 +197,36 @@ it('rechecks the pin after editing a previously pinned app comment', async () =>
     moderatorPin.stickied = true;
     thread.push(moderatorPin);
   });
-  expect((await submitPair(await select(1), postId)).showToast).toMatch(/pin was preserved/);
+  expect((await submitPair(await select(1), postId)).showToast).toMatch(/pinned comment changed/);
   expect(appComment.distinguish).toHaveBeenCalledTimes(1);
   expect(moderatorPin.stickied).toBe(true);
 });
 
-function largeThread() {
-  for (let i = 0; i < 900; i++) thread.push(makeComment(`t1_h${i}`, 'Discussion', 'human'));
-}
-
-it('uses fresh app history to adopt a restored reply beyond the first page of an old scan', async () => {
-  largeThread();
-  const old = makeComment('t1_legacy', 'Earlier notice');
-  old.removed = true;
-  thread.push(old);
-  store.set('comment-scan:' + postId, JSON.stringify({ remaining: ['t1_h899'], recoveringSubmission: false }));
-  old.removed = false;
+it('uses the current pin if a moderator unpins the app comment during the flair change', async () => {
   await submitPair(await select(), postId);
-  expect(old.stickied).toBe(true);
-  expect(sdk.reddit.submitComment).not.toHaveBeenCalled();
-  expect(sdk.reddit.history).toHaveBeenCalledExactlyOnceWith(
-    { username: 'example-app', where: 'comments', sort: 'new', limit: 100 }, undefined);
-  expect(sdk.reddit.comments.mock.calls.map(([request]) => request.limit)).toEqual([25, 1]);
+  const old = thread[0]!;
+  sdk.reddit.setPostFlair.mockImplementationOnce(() => { old.stickied = false; });
+  expect((await submitPair(await select(1), postId)).showToast).toMatch(/up to date/);
+  expect(old.edit).not.toHaveBeenCalled();
+  expect(old.stickied).toBe(false);
+  expect(thread[1]).toMatchObject({ body: second.markdown, stickied: true });
 });
 
-it('keeps a known unpinned comment without fetching account history', async () => {
-  largeThread();
-  const old = makeComment('t1_known', 'Earlier notice');
-  thread.push(old);
-  store.set('managed-comment:' + postId, old.id);
-  await submitPair(await select(), postId);
-  expect(old.stickied).toBe(true);
-  expect(sdk.reddit.history).not.toHaveBeenCalled();
-  expect(sdk.reddit.comments.mock.calls.map(([request]) => request.limit)).toEqual([1, 1]);
-});
-
-it('creates on a new post when the newest account page reaches before the post', async () => {
-  largeThread();
-  const unrelated = redditThing(makeComment('t1_elsewhere', 'Other post'));
-  sdk.reddit.history.mockResolvedValue({ data: { after: 'next', children: [{
-    ...unrelated, data: { ...unrelated.data, parentId: 't3_else', linkId: 't3_else', createdUtc: 99 },
-  }] } });
-  expect((await submitPair(await select(), postId)).showToast).toMatch(/up to date/);
-  expect(sdk.reddit.submitComment).toHaveBeenCalledOnce();
-});
-
-it('treats full pages without cursors and same-second timestamps as inconclusive', async () => {
-  largeThread();
-  const extra = redditThing(makeComment('t1_other', 'Other post'));
-  const unrelated = { ...extra, data: { ...extra.data, parentId: 't3_other', linkId: 't3_other', createdUtc: 100 } };
-  const page = topListing({ limit: 25 });
-  page.listings[1]!.data.children.pop(); // Some listings omit the root continuation.
-  sdk.reddit.comments.mockResolvedValue(page);
-  sdk.reddit.history.mockResolvedValue({ data: { children: Array(100).fill(unrelated) } });
-  expect((await submitPair(await select(), postId)).showForm?.name).toBe('applyPair');
-  expect(sdk.reddit.setPostFlair).not.toHaveBeenCalled();
+it('leaves the slot alone when another moderator pins a comment during the flair change', async () => {
+  const other = makeComment('t1_other', 'Moderator update', 'human');
+  thread.push(other);
+  sdk.reddit.setPostFlair.mockImplementationOnce(() => { other.stickied = true; });
+  expect((await submitPair(await select(), postId)).showToast).toMatch(/pinned comment changed/);
+  expect(other.edit).not.toHaveBeenCalled();
   expect(sdk.reddit.submitComment).not.toHaveBeenCalled();
 });
 
-it('asks for a decision on incomplete history and validates a supplied permalink before adoption', async () => {
-  largeThread();
-  const old = makeComment('t1_legacy', 'Earlier notice');
-  thread.push(old);
-  sdk.reddit.history.mockResolvedValue({ data: { after: 'next', children: [] } });
+it('stops before mutation on a failed pin lookup and allows the original form to retry', async () => {
+  sdk.reddit.getComments.mockImplementationOnce(() => { throw new Error('unavailable'); });
   const data = await select();
-  const recovery = await submitPair(data, postId);
-  expect(recovery.showForm?.form.fields[0]).toMatchObject({ defaultValue: data.pair });
-  expect(recovery.showForm?.form.fields[2]).toMatchObject({ defaultValue: false });
-  expect(sdk.reddit.setPostFlair).not.toHaveBeenCalled();
-  expect(sdk.reddit.submitComment).not.toHaveBeenCalled();
-
-  thread.push({ ...makeComment('t1_nested', 'Reply'), parentId: 't1_h0' },
-    { ...makeComment('t1_other', 'Elsewhere'), postId: 't3_other', parentId: 't3_other' },
-    { ...makeComment('t1_removed', 'Removed'), removed: true });
-  for (const ref of ['t1_h0', 't1_nested', 't1_other', 't1_removed', 'https://example.org/comments/abc/_/legacy']) {
-    expect((await submitPair({ ...data, commentReference: ref, confirmCreate: true }, postId)).showForm?.form.description)
-      .toMatch(/visible top-level comment/);
-  }
-  expect(sdk.reddit.setPostFlair).not.toHaveBeenCalled();
-  const result = await submitPair({ ...data, commentReference: 'https://www.reddit.com/r/example/comments/abc/_/legacy/?context=3' }, postId);
-  expect(result.showToast).toMatch(/up to date/);
-  expect(store.get('managed-comment:' + postId)).toBe(old.id);
-  expect(sdk.reddit.submitComment).not.toHaveBeenCalled();
-});
-
-it('rechecks on confirmation and only creates once when history is inconclusive', async () => {
-  largeThread();
-  sdk.reddit.history.mockResolvedValue({ data: { children: [], after: 'next' } });
-  const data = await select();
-  expect((await submitPair(data, postId)).showForm?.name).toBe('applyPair');
-  const humanPin = thread[0]!;
-  humanPin.stickied = true;
-  const confirmed = { ...data, confirmCreate: true };
-  expect((await submitPair(confirmed, postId)).showToast).toMatch(/Another account/);
-  humanPin.stickied = false;
-  store.set('managed-comment:' + postId, 'creating');
-  expect((await submitPair(confirmed, postId)).showToast).toMatch(/unconfirmed/);
-  store.delete('managed-comment:' + postId);
-  expect((await submitPair(confirmed, postId)).showToast).toMatch(/up to date/);
-  expect((await submitPair(confirmed, postId)).showToast).toMatch(/already submitted/);
-  expect(sdk.reddit.submitComment).toHaveBeenCalledOnce();
-});
-
-it('stops on an unavailable history lookup and retries with the original form', async () => {
-  largeThread();
-  const data = await select();
-  sdk.reddit.history.mockRejectedValueOnce(new Error('unavailable'));
   await expect(submitPair(data, postId)).rejects.toThrow('unavailable');
   expect(sdk.reddit.setPostFlair).not.toHaveBeenCalled();
+  expect(sdk.reddit.submitComment).not.toHaveBeenCalled();
   expect((await submitPair(data, postId)).showToast).toMatch(/up to date/);
 });
 
@@ -336,26 +240,6 @@ it('leaves a busy form usable after the other action finishes', async () => {
   expect(sdk.reddit.submitComment).toHaveBeenCalledOnce();
 });
 
-it('keeps the submitted comment for retry when the last pin check fails', async () => {
-  sdk.reddit.comments.mockImplementationOnce(topListing).mockRejectedValueOnce(new Error('unavailable'));
-  expect((await submitPair(await select(), postId)).showToast).toMatch(/could not confirm/);
-  expect(thread[0]!.distinguish).not.toHaveBeenCalled();
-  expect((await submitPair(await select(), postId)).showToast).toMatch(/up to date/);
-  expect(sdk.reddit.submitComment).toHaveBeenCalledOnce();
-});
-
-it('pins the same comment again after it is unpinned or a pin attempt fails', async () => {
-  const old = makeComment('t1_old', pair.markdown);
-  thread.push(old);
-  old.distinguish.mockRejectedValueOnce(new Error('pin failed'));
-  expect((await submitPair(await select(), postId)).showToast).toMatch(/could not confirm/);
-  expect((await submitPair(await select(), postId)).showToast).toMatch(/up to date/);
-  old.stickied = false;
-  await submitPair(await select(), postId);
-  expect(old.distinguish).toHaveBeenCalledTimes(3);
-  expect(sdk.reddit.submitComment).not.toHaveBeenCalled();
-});
-
 it.each(['deleted', 'removed'])('replaces a %s managed comment once', async (reason) => {
   await submitPair(await select(), postId);
   if (reason === 'deleted') thread.splice(0);
@@ -364,13 +248,6 @@ it.each(['deleted', 'removed'])('replaces a %s managed comment once', async (rea
   await submitPair(await select(1), postId);
   expect(thread.filter(c => c.stickied && !c.removed)).toHaveLength(1);
   expect(sdk.reddit.submitComment).toHaveBeenCalledTimes(2);
-});
-
-it('does not post a replacement when a known comment lookup fails transiently', async () => {
-  await submitPair(await select(), postId);
-  sdk.reddit.getCommentById.mockRejectedValueOnce(new Error('unavailable'));
-  await expect(submitPair(await select(1), postId)).rejects.toThrow('unavailable');
-  expect(sdk.reddit.submitComment).toHaveBeenCalledTimes(1);
 });
 
 it('retries a failed edit on the original pinned comment', async () => {
@@ -394,6 +271,13 @@ it('rejects missing or mismatched post context and malformed selections', async 
   expect((await submitPair(data, 't3_other')).showToast).toMatch(/Reopen/);
   expect((await submitPair({ pair: [] }, postId)).showToast).toMatch(/Choose one/);
   expect(config.getPair).not.toHaveBeenCalled();
+});
+
+it('asks moderators to reopen a pre-upgrade recovery form before changing the post', async () => {
+  const data = { ...await select(), commentReference: 't1_old', confirmCreate: false };
+  expect((await submitPair(data, postId)).showToast).toMatch(/Reopen Apply/);
+  expect(sdk.reddit.setPostFlair).not.toHaveBeenCalled();
+  expect(sdk.reddit.submitComment).not.toHaveBeenCalled();
 });
 
 it('rejects stale pairs and deleted flair templates before claiming the form', async () => {
@@ -423,22 +307,25 @@ it('withholds the comment when the flair write fails or cannot be verified', asy
   expect(sdk.reddit.submitComment).not.toHaveBeenCalled();
 });
 
-it('recovers a timed-out submission from Reddit while suppressing a second create', async () => {
+it('leaves an unpinned reply from a timed-out submission for manual cleanup', async () => {
   const data = await select();
-  sdk.reddit.submitComment.mockRejectedValueOnce(new Error('timeout'));
-  expect((await submitPair(data, postId)).showToast).toMatch(/Flair applied.*could not confirm/);
+  const accepted = makeComment('t1_delayed', pair.markdown);
+  sdk.reddit.submitComment.mockImplementationOnce(() => {
+    thread.push(accepted);
+    throw new Error('timeout');
+  });
+  expect((await submitPair(data, postId)).showToast).toMatch(/Check the post before retrying/);
   expect((await submitPair(data, postId)).showToast).toMatch(/already submitted/);
-  expect((await submitPair(await select(), postId)).showToast).toMatch(/unconfirmed/);
-  thread.push(makeComment('t1_delayed', pair.markdown));
   expect((await submitPair(await select(1), postId)).showToast).toMatch(/up to date/);
-  expect(thread[0]).toMatchObject({ body: second.markdown, stickied: true });
-  expect(sdk.reddit.submitComment).toHaveBeenCalledTimes(1);
+  expect(accepted).toMatchObject({ body: pair.markdown, stickied: false });
+  expect(accepted.edit).not.toHaveBeenCalled();
+  expect(accepted.distinguish).not.toHaveBeenCalled();
+  expect(thread[1]).toMatchObject({ body: second.markdown, stickied: true });
 });
 
 it('allows an immediate corrected submission after Reddit explicitly rejects the first comment', async () => {
   sdk.reddit.submitComment.mockRejectedValueOnce(new Error('failed to reply to comment'));
   expect((await submitPair(await select(), postId)).showToast).toMatch(/Reddit rejected/);
-  expect(store.has('managed-comment:' + postId)).toBe(false);
   expect((await submitPair(await select(1), postId)).showToast).toMatch(/up to date/);
   expect(thread).toHaveLength(1);
   expect(thread[0]).toMatchObject({ body: second.markdown, stickied: true });

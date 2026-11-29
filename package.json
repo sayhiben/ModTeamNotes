@@ -15,8 +15,6 @@
     "upload": "devvit upload"
   },
   "dependencies": {
-    "@devvit/protos": "0.15.6",
-    "@devvit/shared-types": "0.15.6",
     "@devvit/web": "0.15.6",
     "@hono/node-server": "2.1.11",
     "hono": "4.13.23"

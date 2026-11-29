@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { context, reddit, redis, type Comment } from '@devvit/web/server';
+import { context, reddit, redis } from '@devvit/web/server';
 import type { T3, UiResponse } from '@devvit/web/shared';
 import { getPair, listPairs, type Pair } from './config';
-import { findManagedComment, updatePinnedComment } from './pinnedComment';
+import { readPin, updatePinnedComment } from './pinnedComment';
 
 export async function choosePair(postId: T3): Promise<UiResponse> {
   const pairs = await listPairs();
@@ -33,36 +33,15 @@ export async function choosePair(postId: T3): Promise<UiResponse> {
   };
 }
 
-function recoveryForm(pair: Pair, value: string, description: string, reference: string): UiResponse {
-  return {
-    showForm: {
-      name: 'applyPair',
-      form: {
-        title: 'Find existing app comment', description, acceptLabel: 'Apply', cancelLabel: 'Cancel',
-        fields: [
-          {
-            type: 'select', name: 'pair', label: 'Saved pair', required: true,
-            options: [{ label: pair.label, value }], defaultValue: [value],
-          },
-          {
-            type: 'string', name: 'commentReference', label: 'Existing app comment permalink or ID',
-            defaultValue: reference,
-          },
-          {
-            type: 'boolean', name: 'confirmCreate', label: 'I checked the post. Create a new app comment.',
-            defaultValue: false,
-          },
-        ],
-      },
-    },
-  };
-}
-
 export async function submitPair(data: unknown, postId: T3 | undefined): Promise<UiResponse> {
   if (!postId || !context.subredditName) {
     return { showToast: 'Reopen this action from the post you want to update.' };
   }
   const fields = data && typeof data === 'object' ? data : {};
+  // A recovery form opened before the upgrade may request an edit by permalink.
+  if ('commentReference' in fields || 'confirmCreate' in fields) {
+    return { showToast: 'This form has changed. Reopen Apply to use the current pinned comment.' };
+  }
   const selected = 'pair' in fields ? fields.pair : undefined;
   if (!Array.isArray(selected) || selected.length !== 1 || typeof selected[0] !== 'string') {
     return { showToast: 'Choose one saved pair.' };
@@ -88,16 +67,14 @@ export async function submitPair(data: unknown, postId: T3 | undefined): Promise
   try {
     const submitted = { showToast: 'This form was already submitted. Check the post before opening the action again.' };
     if (await redis.get(claim)) return submitted;
-    const reference = 'commentReference' in fields && typeof fields.commentReference === 'string' ? fields.commentReference.trim() : '';
-    const confirmCreate = 'confirmCreate' in fields && fields.confirmCreate === true;
-    const managed = await findManagedComment(postId, reference, confirmCreate);
-    if ('showToast' in managed) return managed;
-    if ('recovery' in managed) return recoveryForm(pair, selected[0], managed.recovery, reference);
+    if (await readPin(postId) === 'occupied') {
+      return { showToast: 'Another account has a pinned comment here. Unpin it before applying this pair.' };
+    }
     if (await redis.get(lock) !== owner) return { showToast: 'The action expired while checking this post. Reopen it and try again.' };
-    // Claim only when ready to write. A busy post or a recovery form can be retried.
+    // Claim only when ready to write so a busy form can be retried.
     const claimed = await redis.set(claim, '1', { nx: true, expiration: new Date(Date.now() + 15 * 60_000) });
     if (claimed !== 'OK') return submitted;
-    return await applyToPost(postId, subredditName, pair, managed.comment);
+    return await applyToPost(postId, subredditName, pair);
   } finally {
     // If this lease expired, a slower handler must not release its successor's lock.
     try {
@@ -115,7 +92,7 @@ export async function submitPair(data: unknown, postId: T3 | undefined): Promise
   }
 }
 
-async function applyToPost(postId: T3, subredditName: string, pair: Pair, existing?: Comment): Promise<UiResponse> {
+async function applyToPost(postId: T3, subredditName: string, pair: Pair): Promise<UiResponse> {
   try {
     await reddit.setPostFlair({ subredditName, postId, flairTemplateId: pair.flairTemplateId });
     // The SDK's flair setter discards the Reddit JSON status, including validation errors.
@@ -127,5 +104,5 @@ async function applyToPost(postId: T3, subredditName: string, pair: Pair, existi
     return { showToast: 'Reddit did not confirm the flair change. No comment was sent. Check the post before reopening.' };
   }
 
-  return updatePinnedComment(postId, pair.markdown, existing);
+  return updatePinnedComment(postId, pair.markdown);
 }
