@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { context, reddit, redis } from '@devvit/web/server';
 import type { T3, UiResponse } from '@devvit/web/shared';
-import { getPair, listPairs, type Pair } from './config';
+import { formFields, isId, selection } from './forms';
+import { getPair, listPairs, type Pair } from './pairs';
 import { readPin, updatePinnedComment } from './pinnedComment';
 
 export async function choosePair(postId: T3): Promise<UiResponse> {
@@ -37,17 +38,10 @@ export async function submitPair(data: unknown, postId: T3 | undefined): Promise
   if (!postId || !context.subredditName) {
     return { showToast: 'Reopen this action from the post you want to update.' };
   }
-  const fields = data && typeof data === 'object' ? data : {};
-  // A recovery form opened before the upgrade may request an edit by permalink.
-  if ('commentReference' in fields || 'confirmCreate' in fields) {
-    return { showToast: 'This form has changed. Reopen Apply to use the current pinned comment.' };
-  }
-  const selected = 'pair' in fields ? fields.pair : undefined;
-  if (!Array.isArray(selected) || selected.length !== 1 || typeof selected[0] !== 'string') {
-    return { showToast: 'Choose one saved pair.' };
-  }
-  const [targetId, id, revision, requestId, ...extra] = selected[0].split('|');
-  if (targetId !== postId || !id || !revision || requestId?.length !== 36 || extra.length) {
+  const selected = selection(formFields(data).pair);
+  if (!selected) return { showToast: 'Choose one saved pair.' };
+  const [targetId, id, revision, requestId, extra] = selected.split('|');
+  if (targetId !== postId || !isId(id) || !isId(revision) || !isId(requestId) || extra !== undefined) {
     return { showToast: 'Reopen the post action and choose a saved pair.' };
   }
   const pair = await getPair(id);
@@ -76,19 +70,22 @@ export async function submitPair(data: unknown, postId: T3 | undefined): Promise
     if (claimed !== 'OK') return submitted;
     return await applyToPost(postId, subredditName, pair);
   } finally {
-    // If this lease expired, a slower handler must not release its successor's lock.
-    try {
-      const txn = await redis.watch(lock);
-      if (await redis.get(lock) === owner) {
-        await txn.multi();
-        await txn.del(lock);
-        await txn.exec();
-      } else {
-        await txn.unwatch();
-      }
-    } catch (error) {
-      console.error('Could not release the flair and comment lock', postId, error);
+    await releaseApplyLock(lock, owner);
+  }
+}
+
+async function releaseApplyLock(lock: string, owner: string): Promise<void> {
+  try {
+    const txn = await redis.watch(lock);
+    if (await redis.get(lock) !== owner) {
+      await txn.unwatch();
+      return;
     }
+    await txn.multi();
+    await txn.del(lock);
+    await txn.exec();
+  } catch (error) {
+    console.error('Could not release the flair and comment lock', lock, error);
   }
 }
 

@@ -1,5 +1,7 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { choosePair, submitPair } from '../src/apply';
+import { redis, resetRedis } from './redis';
 
 const sdk = vi.hoisted(() => ({
   context: { subredditName: 'example', appSlug: 'example-app' },
@@ -7,18 +9,17 @@ const sdk = vi.hoisted(() => ({
     getPostFlairTemplates: vi.fn(), setPostFlair: vi.fn(), getPostById: vi.fn(),
     getComments: vi.fn(), submitComment: vi.fn(),
   },
-  redis: { set: vi.fn(), get: vi.fn(), watch: vi.fn() },
 }));
-const config = vi.hoisted(() => ({ listPairs: vi.fn(), getPair: vi.fn() }));
-vi.mock('@devvit/web/server', () => sdk);
-vi.mock('../src/config', () => config);
+const pairs = vi.hoisted(() => ({ listPairs: vi.fn(), getPair: vi.fn() }));
+vi.mock('@devvit/web/server', async () => ({ ...sdk, redis: (await import('./redis')).redis }));
+vi.mock('../src/pairs', () => pairs);
 
 const postId = 't3_abc';
 const pair = {
-  id: 'first', revision: 'v1', label: 'Update',
+  id: randomUUID(), revision: randomUUID(), label: 'Update',
   flairTemplateId: 'flair-1', markdown: '  **Update**\n\n[Details](/r/example)\n',
 };
-const second = { ...pair, id: 'second', label: 'Transit', markdown: '**Transit update**' };
+const second = { ...pair, id: randomUUID(), label: 'Transit', markdown: '**Transit update**' };
 
 function makeComment(id: string, body: string, authorName = 'example-app') {
   return {
@@ -28,7 +29,6 @@ function makeComment(id: string, body: string, authorName = 'example-app') {
   };
 }
 const thread: ReturnType<typeof makeComment>[] = [];
-const store = new Map<string, string>();
 
 function topComment() {
   const visible = thread.filter(c => !c.removed && !c.spam && c.parentId === postId);
@@ -50,29 +50,21 @@ async function select(index = 0) {
 
 beforeEach(() => {
   vi.resetAllMocks();
-  config.listPairs.mockResolvedValue([pair, second]);
-  config.getPair.mockImplementation((id: string) => [pair, second].find(item => item.id === id));
+  pairs.listPairs.mockResolvedValue([pair, second]);
+  pairs.getPair.mockImplementation((id: string) => [pair, second].find(item => item.id === id));
   sdk.reddit.getPostFlairTemplates.mockResolvedValue([{ id: 'flair-1' }]);
   sdk.reddit.getPostById.mockResolvedValue({ flair: { templateId: pair.flairTemplateId } });
   thread.length = 0;
-  store.clear();
+  resetRedis();
   sdk.reddit.getComments.mockImplementation(topComment);
   sdk.reddit.submitComment.mockImplementation(async ({ text }: { text: string }) => {
     const comment = makeComment('t1_' + thread.length, text);
     thread.push(comment);
     return comment;
   });
-  sdk.redis.get.mockImplementation((key: string) => store.get(key));
-  sdk.redis.set.mockImplementation((key: string, value: string, options?: { nx?: boolean }) => {
-    if (options?.nx && store.has(key)) return '';
-    store.set(key, value);
-    return 'OK';
-  });
-  sdk.redis.watch.mockImplementation(() => {
-    let toDelete: string;
-    return { multi: vi.fn(), unwatch: vi.fn(), del: (key: string) => { toDelete = key; }, exec: () => [store.delete(toDelete)] };
-  });
 });
+
+afterEach(() => { vi.useRealTimers(); });
 
 it('shows the available pairs and applies exactly the selected one as the app', async () => {
   const options = await picker();
@@ -96,11 +88,11 @@ it('suppresses concurrent submissions and replays from the same picker', async (
   expect((await submitPair(changedSelection, postId)).showToast).toMatch(/already submitted/);
   expect(sdk.reddit.setPostFlair).toHaveBeenCalledTimes(1);
   expect(sdk.reddit.submitComment).toHaveBeenCalledTimes(1);
-  const [key, value, opts] = sdk.redis.set.mock.calls.find(([key]) => key.startsWith('apply:'))!;
+  const [key, value, opts] = redis.set.mock.calls.find(([key]) => key.startsWith('apply:'))!;
   expect(key).toMatch(/^apply:t3_abc:/);
   expect(value).toBe('1');
-  expect(opts.nx).toBe(true);
-  expect(opts.expiration.getTime()).toBeGreaterThan(Date.now() + 10 * 60_000);
+  expect(opts?.nx).toBe(true);
+  expect(opts?.expiration?.getTime()).toBeGreaterThan(Date.now() + 10 * 60_000);
 });
 
 it('keeps one pinned comment through A, B, A and an identical reapplication', async () => {
@@ -124,22 +116,36 @@ it('serializes separate pickers before either flair and comment can race', async
 
 it('aborts if another action took over during the pin lookup and leaves its lock intact', async () => {
   sdk.reddit.getComments.mockImplementationOnce(() => {
-    store.set('apply-lock:' + postId, 'new-holder');
+    void redis.set('apply-lock:' + postId, 'new-holder');
     return topComment();
   });
   expect((await submitPair(await select(), postId)).showToast).toMatch(/expired/);
-  expect(store.get('apply-lock:' + postId)).toBe('new-holder');
+  expect(await redis.get('apply-lock:' + postId)).toBe('new-holder');
   expect(sdk.reddit.setPostFlair).not.toHaveBeenCalled();
   expect(sdk.reddit.submitComment).not.toHaveBeenCalled();
+});
+
+it('keeps a replacement lock acquired between the ownership check and release', async () => {
+  const watch = redis.watch.getMockImplementation()!;
+  redis.watch.mockImplementationOnce(key => {
+    const txn = watch(key);
+    return {
+      ...txn,
+      exec() {
+        void redis.set(key, 'next-owner');
+        return txn.exec();
+      },
+    };
+  });
+
+  expect((await submitPair(await select(), postId)).showToast).toMatch(/up to date/);
+  expect(await redis.get('apply-lock:' + postId)).toBe('next-owner');
 });
 
 it('creates a fresh pin when the previous app comment was manually unpinned', async () => {
   await submitPair(await select(), postId);
   const old = thread[0]!;
   old.stickied = false;
-  // Left by a previous release, including on posts where this is the top unpinned reply.
-  store.set('managed-comment:' + postId, old.id);
-  for (let i = 0; i < 900; i++) thread.push(makeComment(`t1_h${i}`, 'Discussion', 'human'));
 
   expect((await submitPair(await select(1), postId)).showToast).toMatch(/up to date/);
   expect(old).toMatchObject({ body: pair.markdown, stickied: false });
@@ -149,7 +155,7 @@ it('creates a fresh pin when the previous app comment was manually unpinned', as
   expect(sdk.reddit.submitComment).toHaveBeenCalledTimes(2);
 });
 
-it('prefers an existing app pin over another unpinned legacy reply', async () => {
+it('prefers an existing app pin over an unpinned app reply', async () => {
   const old = makeComment('t1_old', 'old'), pinned = makeComment('t1_pin', 'pinned');
   pinned.stickied = true;
   thread.push(old, pinned);
@@ -232,9 +238,10 @@ it('stops before mutation on a failed pin lookup and allows the original form to
 
 it('leaves a busy form usable after the other action finishes', async () => {
   const data = await select();
-  store.set('apply-lock:' + postId, 'other');
+  vi.useFakeTimers();
+  await redis.set('apply-lock:' + postId, 'other', { expiration: new Date(Date.now() + 1000) });
   expect((await submitPair(data, postId)).showToast).toMatch(/running/);
-  store.delete('apply-lock:' + postId);
+  vi.advanceTimersByTime(1000);
   expect((await submitPair(data, postId)).showToast).toMatch(/up to date/);
   expect((await submitPair(data, postId)).showToast).toMatch(/already submitted/);
   expect(sdk.reddit.submitComment).toHaveBeenCalledOnce();
@@ -261,7 +268,7 @@ it('retries a failed edit on the original pinned comment', async () => {
 });
 
 it('directs moderators to configuration when there are no saved pairs', async () => {
-  config.listPairs.mockResolvedValue([]);
+  pairs.listPairs.mockResolvedValue([]);
   expect((await choosePair(postId)).showToast).toMatch(/Add flair and comment pair/);
 });
 
@@ -270,30 +277,26 @@ it('rejects missing or mismatched post context and malformed selections', async 
   expect((await submitPair(data, undefined)).showToast).toMatch(/Reopen/);
   expect((await submitPair(data, 't3_other')).showToast).toMatch(/Reopen/);
   expect((await submitPair({ pair: [] }, postId)).showToast).toMatch(/Choose one/);
-  expect(config.getPair).not.toHaveBeenCalled();
-});
-
-it('asks moderators to reopen a pre-upgrade recovery form before changing the post', async () => {
-  const data = { ...await select(), commentReference: 't1_old', confirmCreate: false };
-  expect((await submitPair(data, postId)).showToast).toMatch(/Reopen Apply/);
-  expect(sdk.reddit.setPostFlair).not.toHaveBeenCalled();
-  expect(sdk.reddit.submitComment).not.toHaveBeenCalled();
+  const malformed = data.pair[0]!.split('|');
+  malformed[3] = 'x'.repeat(36);
+  expect((await submitPair({ pair: [malformed.join('|')] }, postId)).showToast).toMatch(/Reopen/);
+  expect(pairs.getPair).not.toHaveBeenCalled();
 });
 
 it('rejects stale pairs and deleted flair templates before claiming the form', async () => {
   const data = await select();
-  config.getPair.mockResolvedValueOnce({ ...pair, revision: 'v2' }).mockResolvedValueOnce(undefined);
+  pairs.getPair.mockResolvedValueOnce({ ...pair, revision: 'v2' }).mockResolvedValueOnce(undefined);
   expect((await submitPair(data, postId)).showToast).toMatch(/changed or deleted/);
   expect((await submitPair(data, postId)).showToast).toMatch(/changed or deleted/);
   sdk.reddit.getPostFlairTemplates.mockResolvedValue([]);
   expect((await submitPair(data, postId)).showToast).toMatch(/template is gone/);
-  expect(sdk.redis.set).not.toHaveBeenCalled();
+  expect(redis.set).not.toHaveBeenCalled();
   expect(sdk.reddit.setPostFlair).not.toHaveBeenCalled();
 });
 
 it('stops before touching Reddit if the form claim fails', async () => {
-  const set = sdk.redis.set.getMockImplementation()!;
-  sdk.redis.set.mockImplementationOnce(set).mockRejectedValueOnce(new Error('unavailable'));
+  const set = redis.set.getMockImplementation()!;
+  redis.set.mockImplementationOnce(set).mockRejectedValueOnce(new Error('unavailable'));
   await expect(submitPair(await select(), postId)).rejects.toThrow('unavailable');
   expect(sdk.reddit.setPostFlair).not.toHaveBeenCalled();
   expect(sdk.reddit.submitComment).not.toHaveBeenCalled();
