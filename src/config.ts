@@ -44,7 +44,9 @@ function selection(field: unknown): string {
   return Array.isArray(field) && field.length === 1 && typeof field[0] === 'string' ? field[0] : '';
 }
 
-export async function pairEditor(pair?: Pair, nameError?: string): Promise<UiResponse> {
+type EditorPair = Omit<Pair, 'id'> & { id?: string };
+
+export async function pairEditor(pair?: EditorPair, nameError?: string): Promise<UiResponse> {
   const templates = await reddit.getPostFlairTemplates(context.subredditName);
   if (!templates.length) {
     return { showToast: 'Create a post flair in Mod Tools, then open this action again.' };
@@ -56,11 +58,11 @@ export async function pairEditor(pair?: Pair, nameError?: string): Promise<UiRes
   if (revision === 'new') {
     // A reopened name conflict can extend its own draft, but cannot revive a consumed one.
     const issued = await redis.set(draftKey(id), '1', {
-      expiration: new Date(Date.now() + 15 * 60_000), ...(pair ? { xx: true } : { nx: true }),
+      expiration: new Date(Date.now() + 15 * 60_000), ...(pair?.id ? { xx: true } : { nx: true }),
     });
     if (issued !== 'OK') return stale;
   }
-  const row = `${id}:${revision}`;
+  const row = `${id}:${revision === 'new' ? 'draft' : revision}`;
   const options = templates.map(({ id, text }) => ({ value: `${row}:${id}`, label: text || id }));
   const savedFlair = pair && templates.some(({ id }) => id === pair.flairTemplateId);
   return {
@@ -178,7 +180,8 @@ export async function deleteSelectedPair(data: unknown): Promise<UiResponse> {
 export async function configureSave(data: unknown): Promise<UiResponse> {
   const fields = formFields(data);
   const [id, revision, flairTemplateId, extra] = selection(fields.flair).split(':');
-  if (!isId(id) || (revision !== 'new' && !isId(revision)) || !flairTemplateId || extra !== undefined) {
+  const creating = revision === 'draft' || revision === 'new';
+  if (!isId(id) || (!creating && !isId(revision)) || !flairTemplateId || extra !== undefined) {
     return { showToast: 'Select one post flair.' };
   }
   if (typeof fields.label !== 'string' || !fields.label.trim()) {
@@ -191,10 +194,16 @@ export async function configureSave(data: unknown): Promise<UiResponse> {
   if (Array.from(markdown).length > 10_000) {
     return { showToast: 'Reddit comments can be up to 10,000 characters long.' };
   }
+  // Early Add forms carried 'new' before Redis draft keys were introduced.
+  // Issue a fresh ID and require confirmation so replaying one cannot restore a deleted row.
+  if (revision === 'new' && !await redis.get(draftKey(id)) && !await getPair(id)) {
+    return pairEditor({ label: fields.label, flairTemplateId, markdown, revision: 'new' },
+      'Review your recovered draft and select Save pair to confirm.');
+  }
   const templates = await reddit.getPostFlairTemplates(context.subredditName);
   if (!templates.some(({ id }) => id === flairTemplateId)) {
     return { showToast: 'That post flair is no longer available. Reopen the form and choose another.' };
   }
   const pair: Pair = { id, label: fields.label.trim(), flairTemplateId, markdown, revision: randomUUID() };
-  return changePair(id, revision === 'new' ? undefined : revision, pair);
+  return changePair(id, creating ? undefined : revision, pair);
 }

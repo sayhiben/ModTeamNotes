@@ -19,11 +19,11 @@
         "endpoint": "/internal/menu/configure"
       },
       {
-        "label": "Edit flair and comment pair",
-        "description": "Change a saved pair's name, flair, or comment.",
-        "location": "subreddit",
+        "label": "Apply flair and comment",
+        "description": "Apply the saved flair and update this post's pinned app comment.",
+        "location": "post",
         "forUserType": "moderator",
-        "endpoint": "/internal/menu/edit"
+        "endpoint": "/internal/menu/apply"
       },
       {
         "label": "Delete flair and comment pair",
@@ -33,11 +33,11 @@
         "endpoint": "/internal/menu/delete"
       },
       {
-        "label": "Apply flair and comment",
-        "description": "Apply the saved flair and update this post's pinned app comment.",
-        "location": "post",
+        "label": "Edit flair and comment pair",
+        "description": "Change a saved pair's name, flair, or comment.",
+        "location": "subreddit",
         "forUserType": "moderator",
-        "endpoint": "/internal/menu/apply"
+        "endpoint": "/internal/menu/edit"
       }
     ]
   },

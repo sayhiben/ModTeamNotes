@@ -26,14 +26,17 @@ app.use('/internal/*', async (c, next) => {
 });
 
 app.post('/internal/menu/configure', async (c) => c.json(await pairEditor()));
-app.post('/internal/menu/edit', async (c) => c.json(await chooseSavedPair('edit')));
 app.post('/internal/menu/delete', async (c) => c.json(await chooseSavedPair('delete')));
 app.post('/internal/form/manage', async (c) => c.json(await editSelectedPair(await c.req.json())));
 app.post('/internal/form/delete', async (c) => c.json(await deleteSelectedPair(await c.req.json())));
 app.post('/internal/form/save', async (c) => c.json(await configureSave(await c.req.json())));
 
-app.post('/internal/menu/apply', async (c) => {
+// Devvit identifies menu items by position. Older menus swapped Edit and Apply.
+app.on('POST', ['/internal/menu/apply', '/internal/menu/edit'], async (c) => {
   const { location, targetId } = await c.req.json<MenuItemRequest>();
+  if (location === 'subreddit' && targetId === context.subredditId) {
+    return c.json(await chooseSavedPair('edit'));
+  }
   if (location !== 'post' || typeof targetId !== 'string' || !isT3(targetId) ||
       (context.postId && context.postId !== targetId)) {
     return c.json<UiResponse>({ showToast: 'Open this action from the post you want to flair.' });
