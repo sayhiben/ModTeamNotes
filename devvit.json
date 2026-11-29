@@ -12,11 +12,25 @@
   "menu": {
     "items": [
       {
-        "label": "Configure flair and comment",
-        "description": "Manage this community's saved post flairs and comments.",
+        "label": "Add flair and comment pair",
+        "description": "Save a post flair and a moderator comment for future use.",
         "location": "subreddit",
         "forUserType": "moderator",
         "endpoint": "/internal/menu/configure"
+      },
+      {
+        "label": "Edit flair and comment pair",
+        "description": "Change a saved pair's name, flair, or comment.",
+        "location": "subreddit",
+        "forUserType": "moderator",
+        "endpoint": "/internal/menu/edit"
+      },
+      {
+        "label": "Delete flair and comment pair",
+        "description": "Remove a saved pair from the Apply menu.",
+        "location": "subreddit",
+        "forUserType": "moderator",
+        "endpoint": "/internal/menu/delete"
       },
       {
         "label": "Apply flair and comment",
@@ -30,7 +44,8 @@
   "forms": {
     "managePairs": "/internal/form/manage",
     "editPair": "/internal/form/save",
-    "applyPair": "/internal/form/apply"
+    "applyPair": "/internal/form/apply",
+    "deletePair": "/internal/form/delete"
   },
   "scripts": {
     "build": "vite build",

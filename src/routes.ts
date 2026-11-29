@@ -2,7 +2,7 @@ import { context, reddit } from '@devvit/web/server';
 import { isT3, type MenuItemRequest, type UiResponse } from '@devvit/web/shared';
 import { Hono } from 'hono';
 import { choosePair, submitPair } from './apply';
-import { configure, configureManage, configureSave } from './config';
+import { chooseSavedPair, configureSave, deleteSelectedPair, editSelectedPair, pairEditor } from './config';
 
 export const app = new Hono();
 
@@ -12,14 +12,24 @@ app.use('/internal/*', async (c, next) => {
     const username = context.username ?? (await reddit.getUserById(userId))?.username;
     if (username) {
       const moderators = await reddit.getModerators({ subredditName, username }).all();
-      if (moderators.some((mod) => mod.id === userId)) return next();
+      const moderator = moderators.find((mod) => mod.id === userId);
+      if (moderator) {
+        const permissions = moderator.moderatorInfo.modPermissions;
+        if (permissions.includes('all') || (permissions.includes('flair') && permissions.includes('posts'))) {
+          return next();
+        }
+        return c.json<UiResponse>({ showToast: 'This action requires both Flair and Posts & Comments moderator permissions.' });
+      }
     }
   }
   return c.json<UiResponse>({ showToast: 'Only moderators of this community can use this action.' });
 });
 
-app.post('/internal/menu/configure', async (c) => c.json(await configure()));
-app.post('/internal/form/manage', async (c) => c.json(await configureManage(await c.req.json())));
+app.post('/internal/menu/configure', async (c) => c.json(await pairEditor()));
+app.post('/internal/menu/edit', async (c) => c.json(await chooseSavedPair('edit')));
+app.post('/internal/menu/delete', async (c) => c.json(await chooseSavedPair('delete')));
+app.post('/internal/form/manage', async (c) => c.json(await editSelectedPair(await c.req.json())));
+app.post('/internal/form/delete', async (c) => c.json(await deleteSelectedPair(await c.req.json())));
 app.post('/internal/form/save', async (c) => c.json(await configureSave(await c.req.json())));
 
 app.post('/internal/menu/apply', async (c) => {
