@@ -1,67 +1,28 @@
-import type { UiResponse } from '@devvit/web/shared';
-import { beforeEach, expect, it, vi } from 'vitest';
-import { chooseSavedPair, configureSave, deleteSelectedPair, editSelectedPair, getPair, listPairs, pairEditor } from '../src/config.js';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { chooseSavedPair, configureSave, deleteSelectedPair, editSelectedPair, pairEditor } from '../src/config';
+import { getPair, listPairs } from '../src/pairs';
+import { option } from './form';
+import { redis, resetRedis } from './redis';
 
-const { context, templates, redis } = vi.hoisted(() => ({
+const { context, templates } = vi.hoisted(() => ({
   context: { subredditId: 't5_a', subredditName: 'first' },
   templates: vi.fn(),
-  redis: { hGetAll: vi.fn(), hGet: vi.fn(), watch: vi.fn(), get: vi.fn(), set: vi.fn() },
 }));
 
-vi.mock('@devvit/web/server', () => ({ context, reddit: { getPostFlairTemplates: templates }, redis }));
+vi.mock('@devvit/web/server', async () => ({
+  context, reddit: { getPostFlairTemplates: templates }, redis: (await import('./redis')).redis,
+}));
 
 const markdown = '    code block\n\n**Important**  \nNext line.\n';
-const storage = new Map<string, Record<string, string>>();
-const drafts = new Map<string, string>();
-
-function rows(key: string): Record<string, string> {
-  const value = storage.get(key) ?? {};
-  storage.set(key, value);
-  return value;
-}
 
 beforeEach(() => {
   vi.resetAllMocks();
-  storage.clear();
-  drafts.clear();
+  resetRedis();
   context.subredditId = 't5_a';
   templates.mockResolvedValue([{ id: 'flair', text: 'Announcement' }]);
-  redis.hGetAll.mockImplementation(rows);
-  redis.hGet.mockImplementation((key: string, id: string) => rows(key)[id]);
-  redis.get.mockImplementation((key: string) => drafts.get(key));
-  redis.set.mockImplementation((key: string, value: string, opts: { nx?: boolean; xx?: boolean }) => {
-    if ((opts.nx && drafts.has(key)) || (opts.xx && !drafts.has(key))) return '';
-    drafts.set(key, value);
-    return 'OK';
-  });
-  redis.watch.mockImplementation((...keys: string[]) => {
-    const snapshot = () => JSON.stringify(keys.map(key => [storage.get(key) ?? {}, drafts.get(key)]));
-    const before = snapshot();
-    const writes: (() => void)[] = [];
-    return {
-      unwatch: vi.fn(), multi: vi.fn(),
-      hSet: (key: string, data: Record<string, string>) => {
-        writes.push(() => Object.assign(rows(key), data));
-      },
-      hDel: (key: string, [id]: [string]) => {
-        writes.push(() => { delete rows(key)[id]; });
-      },
-      del: (key: string) => writes.push(() => drafts.delete(key)),
-      exec: () => {
-        if (snapshot() !== before) return [];
-        return writes.map(write => { write(); return 1; });
-      },
-    };
-  });
 });
 
-function option(response: UiResponse, fieldName: string, label: string): string {
-  const field = response.showForm?.form.fields.find((f) => 'name' in f && f.name === fieldName);
-  if (field?.type !== 'select') throw new Error(`Missing select field ${fieldName}`);
-  const value = field.options.find((o) => o.label === label)?.value;
-  if (!value) throw new Error(`Missing option ${label} in ${fieldName}`);
-  return value;
-}
+afterEach(() => { vi.useRealTimers(); });
 
 async function newForm() {
   const form = await pairEditor();
@@ -88,7 +49,7 @@ it('creates distinct named pairs sharing a template and lists them per subreddit
   expect(pairs.map((p) => p.flairTemplateId)).toEqual(['flair', 'flair']);
   expect(pairs.map((p) => p.markdown)).toEqual(['Different comment.', markdown]);
   const menu = await chooseSavedPair('edit');
-  expect(menu.showForm?.name).toBe('managePairs');
+  expect(menu.showForm?.name).toBe('editPair');
   expect(option(menu, 'pair', 'Notice')).toBeTruthy();
   context.subredditId = 't5_b';
   expect(await listPairs()).toEqual([]);
@@ -98,19 +59,22 @@ it('creates distinct named pairs sharing a template and lists them per subreddit
 });
 
 it('reopens a conflicting add or rename with the draft intact', async () => {
+  vi.useFakeTimers();
   await configureSave(await newForm());
   const draft = { ...await newForm(), label: '  nOTicE  ', markdown: '**Other**' };
+  vi.advanceTimersByTime(14 * 60_000);
   const conflict = await configureSave(draft);
   expect(conflict.showForm?.form.fields).toMatchObject([
     { defaultValue: 'nOTicE', helpText: expect.stringMatching(/different name/) },
     { defaultValue: draft.flair },
     { defaultValue: draft.markdown },
   ]);
-  await configureSave({ ...draft, label: 'Other' });
+  vi.advanceTimersByTime(2 * 60_000);
+  expect((await configureSave({ ...draft, label: 'Other' })).showToast).toBe('Saved “Other”.');
   const choice = option(await chooseSavedPair('edit'), 'pair', 'Other');
   const edit = await editSelectedPair({ pair: [choice] });
   const flair = [option(edit, 'flair', 'Announcement')];
-  expect((await configureSave({ ...draft, flair })).showForm?.name).toBe('editPair');
+  expect((await configureSave({ ...draft, flair })).showForm?.name).toBe('savePair');
   await configureSave({ ...draft, flair, label: ' OTHER ' });
   expect((await listPairs()).map((p) => p.label)).toEqual(['Notice', 'OTHER']);
 });
@@ -121,33 +85,17 @@ it('prevents concurrent adds from claiming one pair name', async () => {
   expect((await listPairs()).map((p) => p.label)).toEqual(['Notice']);
 });
 
-it('recovers an unkeyed legacy Add without saving until the moderator confirms', async () => {
-  const original = (await newForm()).flair[0]!;
-  const legacy = { label: 'Older draft', markdown, flair: [original.replace(':draft:', ':new:')] };
-  drafts.clear();
-  const recovered = await configureSave(legacy);
-  const issued = option(recovered, 'flair', 'Announcement');
-  expect(issued.split(':')[0]).not.toBe(original.split(':')[0]);
-  expect(recovered.showForm?.form.fields).toMatchObject([
-    { defaultValue: legacy.label }, { defaultValue: [issued] }, { defaultValue: markdown },
-  ]);
-  expect(await listPairs()).toEqual([]);
-  await configureSave({ ...legacy, flair: [issued] });
-  expect(await listPairs()).toMatchObject([{ label: legacy.label, markdown }]);
-});
-
-it('still accepts live keyed Add forms issued by the previous version', async () => {
+it('rejects an expired Add draft', async () => {
+  vi.useFakeTimers();
   const form = await newForm();
-  form.flair = form.flair.map(value => value.replace(':draft:', ':new:'));
-  expect((await configureSave(form)).showToast).toMatch(/Saved/);
+  vi.advanceTimersByTime(15 * 60_000);
   expect((await configureSave(form)).showToast).toMatch(/changed/);
-  expect(await listPairs()).toHaveLength(1);
+  expect(await listPairs()).toEqual([]);
 });
 
 it('consumes a create form atomically and keeps its deleted pair from returning', async () => {
   const create = await newForm();
   await configureSave(create);
-  expect(drafts.size).toBe(0);
   await deleteSelectedPair(await deleteChoice('Notice'));
 
   expect((await configureSave(create)).showToast).toMatch(/changed/);
@@ -193,12 +141,14 @@ it('can delete a saved pair after the community removes all flair templates', as
   await configureSave(await newForm());
   templates.mockResolvedValue([]);
   const choice = await deleteChoice('Notice');
-  for (const data of [null, {}, { pair: choice.pairToDelete }, { pairToDelete: ['new'] },
+  for (const data of [null, {}, { pair: choice.pairToDelete }, { pairToDelete: ['invalid'] },
     { pairToDelete: [...choice.pairToDelete, ...choice.pairToDelete] }]) {
     expect((await deleteSelectedPair(data)).showToast).toMatch(/Select a saved pair/);
   }
   expect((await listPairs()).map(p => p.label)).toEqual(['Notice']);
+  redis.hGetAll.mockClear();
   expect((await deleteSelectedPair(choice)).showToast).toBe('Deleted “Notice”.');
+  expect(redis.hGetAll).not.toHaveBeenCalled();
   expect((await deleteSelectedPair(choice)).showToast).toMatch(/changed/);
   expect(await listPairs()).toEqual([]);
 });
@@ -217,12 +167,18 @@ it('rejects incomplete, ambiguous and oversized submissions', async () => {
   expect(await listPairs()).toEqual([]);
 });
 
-it('reports a write interrupted by another moderator', async () => {
+it('keeps a concurrent rename when Delete loses its watched transaction', async () => {
   await configureSave(await newForm());
   const choice = await deleteChoice('Notice');
-  redis.watch.mockResolvedValue({ multi: vi.fn(), hDel: vi.fn(), exec: vi.fn().mockResolvedValue([]) });
-  expect(await deleteSelectedPair(choice)).toEqual({
-    showToast: expect.stringMatching(/changed/),
+  const editor = await chooseSavedPair('edit');
+  const flair = [option(editor, 'flair', 'Announcement')];
+  const read = redis.hGet.getMockImplementation()!;
+  redis.hGet.mockImplementationOnce(async (key, id) => {
+    const row = await read(key, id);
+    await configureSave({ flair, label: 'Renamed', markdown });
+    return row;
   });
-  expect(await listPairs()).toHaveLength(1);
+
+  expect((await deleteSelectedPair(choice)).showToast).toMatch(/changed/);
+  expect((await listPairs()).map(pair => pair.label)).toEqual(['Renamed']);
 });
