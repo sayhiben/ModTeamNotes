@@ -24,7 +24,8 @@ const second = { ...pair, id: randomUUID(), label: 'Transit', markdown: '**Trans
 
 function makeComment(id: string, body: string, authorName = 'example-app') {
   return {
-    postId, parentId: postId, id, body, authorName, stickied: false, removed: false, spam: false,
+    postId, parentId: postId, id, body, authorName, stickied: false, locked: false, removed: false, spam: false,
+    lock: vi.fn(async function (this: { locked: boolean }) { this.locked = true; }),
     edit: vi.fn(async function (this: { body: string }, options: { text: string }) { this.body = options.text; }),
     distinguish: vi.fn(async function (this: { stickied: boolean }, sticky: boolean) { this.stickied = sticky; }),
   };
@@ -81,7 +82,9 @@ it('shows the available pairs and applies exactly the selected one as the app', 
   const data = await review(options[1]!.value);
   expect(data.markdown).toBe(second.markdown);
   expect((await submitPair(data, postId)).showToast).toMatch(/pinned app comment is up to date/);
-  expect(thread[0]?.distinguish).toHaveBeenCalledWith(true);
+  const comment = thread[0]!;
+  expect(comment).toMatchObject({ locked: true, stickied: true });
+  expect(comment.lock).toHaveBeenCalledBefore(comment.distinguish);
   expect(sdk.reddit.setPostFlair).toHaveBeenCalledWith({
     subredditName: 'example', postId, flairTemplateId: second.flairTemplateId,
   });
@@ -111,6 +114,7 @@ it('keeps one pinned comment through A, B, A and an identical reapplication', as
   expect(thread[0]).toMatchObject({ body: pair.markdown, stickied: true });
   expect(thread[0]!.edit.mock.calls.map(([request]) => request.text)).toEqual([second.markdown, pair.markdown]);
   expect(thread[0]!.distinguish).toHaveBeenCalledTimes(1);
+  expect(thread[0]!.lock).toHaveBeenCalledTimes(1);
   for (const [options] of sdk.reddit.getComments.mock.calls) {
     expect(options).toEqual({ postId, sort: 'top', depth: 1, pageSize: 1, limit: 1 });
   }
@@ -171,8 +175,28 @@ it('prefers an existing app pin over an unpinned app reply', async () => {
   thread.push(old, pinned);
   await submitPair(await select(), postId);
   expect(old.edit).not.toHaveBeenCalled();
+  expect(old.lock).not.toHaveBeenCalled();
+  expect(pinned.locked).toBe(true);
   expect(pinned.edit).toHaveBeenCalledWith({ text: pair.markdown });
   expect(sdk.reddit.submitComment).not.toHaveBeenCalled();
+});
+
+it('locks an existing app pin even when its text already matches', async () => {
+  const pinned = makeComment('t1_pin', pair.markdown);
+  pinned.stickied = true;
+  thread.push(pinned);
+  expect((await submitPair(await select(), postId)).showToast).toMatch(/up to date/);
+  expect(pinned.locked).toBe(true);
+  expect(pinned.edit).not.toHaveBeenCalled();
+  expect(sdk.reddit.submitComment).not.toHaveBeenCalled();
+});
+
+it('warns the moderator and leaves a new comment unpinned when Reddit rejects the lock', async () => {
+  const comment = makeComment('t1_new', pair.markdown);
+  comment.lock.mockRejectedValueOnce(new Error('lock failed'));
+  sdk.reddit.submitComment.mockResolvedValueOnce(comment);
+  expect((await submitPair(await select(), postId)).showToast).toMatch(/could not confirm.*pinned and locked/);
+  expect(comment.distinguish).not.toHaveBeenCalled();
 });
 
 it('keeps another account’s pin and the existing flair when the slot is occupied', async () => {
@@ -181,6 +205,7 @@ it('keeps another account’s pin and the existing flair when the slot is occupi
   thread.push(human);
   expect((await submitPair(await select(), postId)).showToast).toMatch(/Another account/);
   expect(human.edit).not.toHaveBeenCalled();
+  expect(human.lock).not.toHaveBeenCalled();
   expect(sdk.reddit.setPostFlair).not.toHaveBeenCalled();
   expect(sdk.reddit.submitComment).not.toHaveBeenCalled();
 });

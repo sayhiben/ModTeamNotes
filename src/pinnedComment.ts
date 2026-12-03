@@ -20,17 +20,15 @@ export async function updatePinnedComment(postId: T3, markdown: string): Promise
     // A moderator can change the pin while Reddit is applying the flair.
     const existing = await readPin(postId);
     if (existing === 'occupied') return changed;
-    if (existing) {
-      if (existing.body === markdown) return success;
-      await existing.edit({ text: markdown });
-      const pin = await readPin(postId);
-      return pin && pin !== 'occupied' && pin.id === existing.id ? success : changed;
-    }
+    if (existing?.locked && existing.body === markdown) return success;
 
-    const comment = await reddit.submitComment({ id: postId, text: markdown, runAs: 'APP' });
+    const comment = existing ?? await reddit.submitComment({ id: postId, text: markdown, runAs: 'APP' });
+    if (!comment.locked) await comment.lock();
+    if (existing && comment.body !== markdown) await comment.edit({ text: markdown });
+
     const pin = await readPin(postId);
-    if (pin === 'occupied' || (pin && pin.id !== comment.id)) return changed;
-    if (pin) return success;
+    if (pin) return pin !== 'occupied' && pin.id === comment.id && pin.locked ? success : changed;
+    if (existing) return changed;
     await comment.distinguish(true);
     if (comment.stickied) return success;
   } catch (error) {
@@ -40,5 +38,5 @@ export async function updatePinnedComment(postId: T3, markdown: string): Promise
     }
     console.error('Could not update the pinned app comment', postId, error);
   }
-  return { showToast: 'Flair applied. The app could not confirm the pinned comment. Check the post before retrying.' };
+  return { showToast: 'Flair applied. The app could not confirm the comment is pinned and locked. Check the post before retrying.' };
 }

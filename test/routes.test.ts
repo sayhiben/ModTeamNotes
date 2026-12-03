@@ -60,7 +60,8 @@ beforeEach(() => {
   sdk.reddit.getPostById.mockResolvedValue({ flair: { templateId: 'flair' } });
   sdk.reddit.getComments.mockReturnValue([]);
   sdk.reddit.submitComment.mockImplementation(async () => ({
-    id: 't1_bot', stickied: false,
+    id: 't1_bot', stickied: false, locked: false,
+    async lock(this: { locked: boolean }) { this.locked = true; },
     async distinguish(this: { stickied: boolean }, pin: boolean) { this.stickied = pin; },
   }));
 });

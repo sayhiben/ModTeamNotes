@@ -18,11 +18,11 @@ Open the post’s menu and select **Apply flair and comment**. Choose a saved pa
 
 The form starts with the pair’s post flair and Markdown. Choose a different flair or edit the comment as needed, then select **Apply**. These edits apply only to this post. **Cancel** leaves the post as it was.
 
-- If the app’s comment is pinned, Apply edits it in place, preserving its link and replies. An identical comment needs no edit.
-- If the pin slot is empty, Apply posts and pins a new comment. If you previously unpinned an app comment, you can remove the old copy manually.
+- If the app’s comment is pinned, Apply updates it in place and locks it if replies are open. Its link and existing replies are preserved.
+- If the pin slot is empty, Apply posts a new comment, locks replies to it, and pins it. If you previously unpinned an app comment, you can remove the old copy manually.
 - If another account’s comment is pinned, Apply leaves both the pin and the flair alone. Unpin that comment first if you want the app to use the slot.
 
-Apply checks only the first top-level comment in Reddit’s **Top** order. If Reddit times out during submission or pinning, check the post before retrying. A submitted comment may have been left unpinned.
+Apply checks only the first top-level comment in Reddit’s **Top** order. If Reddit times out during submission, locking, or pinning, check the post before retrying. A submitted comment may have been left unpinned.
 
 ## Development
 
