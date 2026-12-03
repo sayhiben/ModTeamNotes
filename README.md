@@ -1,6 +1,6 @@
-# Flair and Comment
+# ModTeamNotes
 
-A Devvit mod tool for applying a post flair and maintaining one pinned, top-level Markdown comment per post. Each subreddit manages its own list of named pairs. The installed app account writes and edits the comment.
+ModTeamNotes is a Devvit mod tool for applying a post flair and maintaining one pinned, top-level Markdown comment per post. Each subreddit manages its own list of named pairs. The app writes and edits its comments as `u/modteamnotes`.
 
 Configuring and applying pairs requires both **Flair** and **Posts & Comments** moderator permissions, or **Everything**.
 
@@ -37,4 +37,4 @@ npm run build
 
 The local test suite runs with simulated Reddit and Redis responses. The production server bundle is written to `dist/server/index.cjs`.
 
-For the first Reddit playtest, register the configured app name `flair-and-comment` with `npx devvit init --force` from this directory. Once registered, run `npm run dev -- r/your_test_subreddit` to playtest in a community you moderate. [Devvit CLI guide](https://developers.reddit.com/docs/guides/tools/devvit_cli)
+Run `npm run dev -- r/your_test_subreddit` to playtest ModTeamNotes in a community you moderate. Its Devvit slug is `modteamnotes`. [Devvit CLI guide](https://developers.reddit.com/docs/guides/tools/devvit_cli)

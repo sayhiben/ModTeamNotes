@@ -52,6 +52,6 @@ app.post('/internal/form/review', async (c) => c.json(await reviewPair(await c.r
 app.post('/internal/form/apply', async (c) => c.json(await submitPair(await c.req.json(), context.postId)));
 
 app.onError((error, c) => {
-  console.error('Flair and comment request failed', c.req.path, error.message);
+  console.error('ModTeamNotes request failed', c.req.path, error.message);
   return c.json<UiResponse>({ showToast: 'The app could not complete this action. Reopen the menu and try again.' });
 });
