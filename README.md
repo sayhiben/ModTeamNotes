@@ -14,7 +14,9 @@ Open the subreddit's menu and choose the action you need.
 
 ## Apply a pair
 
-Open the post’s menu, select **Apply flair and comment**, choose a saved pair, and select **Apply**.
+Open the post’s menu and select **Apply flair and comment**. Choose a saved pair and select **Review**. If there’s only one pair, its review form opens directly.
+
+The form starts with the pair’s post flair and Markdown. Choose a different flair or edit the comment as needed, then select **Apply**. These edits apply only to this post. **Cancel** leaves the post as it was.
 
 - If the app’s comment is pinned, Apply edits it in place, preserving its link and replies. An identical comment needs no edit.
 - If the pin slot is empty, Apply posts and pins a new comment. If you previously unpinned an app comment, you can remove the old copy manually.

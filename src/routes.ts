@@ -1,7 +1,7 @@
 import { context, reddit } from '@devvit/web/server';
 import { isT3, type MenuItemRequest, type UiResponse } from '@devvit/web/shared';
 import { Hono } from 'hono';
-import { choosePair, submitPair } from './apply';
+import { choosePair, reviewPair, submitPair } from './apply';
 import { chooseSavedPair, configureSave, deleteSelectedPair, editSelectedPair, pairEditor } from './config';
 
 export const app = new Hono();
@@ -48,6 +48,7 @@ app.post('/internal/menu/apply', async (c) => {
   return c.json(await choosePair(targetId));
 });
 
+app.post('/internal/form/review', async (c) => c.json(await reviewPair(await c.req.json(), context.postId)));
 app.post('/internal/form/apply', async (c) => c.json(await submitPair(await c.req.json(), context.postId)));
 
 app.onError((error, c) => {
