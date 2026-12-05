@@ -26,9 +26,9 @@ Apply checks only the first top-level comment in Reddit’s **Top** order. If Re
 
 ## Protected post flair
 
-Apply remembers the flair template and text that Reddit confirms for that post, including a moderator’s one-off selection. If someone changes the template, edits its text, or clears the flair, ModTeamNotes restores the saved flair unless it can confirm the editor is a subreddit moderator. This includes edits with a missing or redacted identity and edits for which Reddit’s moderator lookup fails. The pinned comment is only updated through Apply.
+Apply saves the flair template and text that Reddit confirms for the post, including a one-off selection. If the author or a moderator later changes or clears that flair in Reddit’s flair picker, ModTeamNotes restores the saved flair. A change can be visible briefly while Reddit delivers the update.
 
-A verified moderator’s direct change or removal ends protection for that post. Applying a pair again starts protection with the new selection. For posts flaired before this feature was installed, reapply the pair to start protection.
+To change the protected flair, open **Apply flair and comment** again and select the new flair. To start protecting a post flaired before this feature was installed, reapply the pair.
 
 ## Development
 

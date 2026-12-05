@@ -1,69 +1,59 @@
-import { context, reddit, redis } from '@devvit/web/server';
-import { isT2, isT3, type OnPostFlairUpdateRequest, type T3 } from '@devvit/web/shared';
-import { postLockKey, tryLockPost } from './postLock';
+import { context, reddit, redis, scheduler, type Post } from '@devvit/web/server';
+import type { T3 } from '@devvit/web/shared';
+import { tryLockPost } from './postLock';
 
-type Flair = { templateId?: string | undefined; text?: string | undefined };
+type SavedFlair = { templateId: string; text: string };
 const protectionKey = (postId: T3) => `protected-flair:${postId}`;
+export const flairLockKey = (postId: T3) => `flair-lock:${postId}`;
 
-function sameFlair(a: Flair | undefined, b: Flair | undefined): boolean {
-  return (a?.templateId ?? '') === (b?.templateId ?? '') && (a?.text ?? '') === (b?.text ?? '');
+function matches(flair: Post['flair'], saved: SavedFlair): boolean {
+  return flair?.templateId === saved.templateId && (flair.text ?? '') === saved.text;
 }
 
-export async function rememberFlair(postId: T3, templateId: string, text: string): Promise<void> {
-  if (await redis.set(protectionKey(postId), JSON.stringify({ templateId, text })) !== 'OK') {
-    throw new Error('Redis did not confirm the protected flair');
-  }
-}
-
-async function editorRole(author: OnPostFlairUpdateRequest['author']): Promise<'app' | 'moderator' | 'other'> {
-  if (!author) return 'other';
+export async function applyProtectedFlair(postId: T3, templateId: string): Promise<string | undefined> {
+  let saved: SavedFlair;
   try {
-    const id = isT2(author.id) ? author.id : undefined;
-    let username = author.name;
-    if (!username || !/^[\w-]+$/.test(username)) {
-      if (!id) return 'other';
-      username = (await reddit.getUserById(id))?.username ?? '';
+    await reddit.setPostFlair({ subredditName: context.subredditName, postId, flairTemplateId: templateId });
+    // The SDK discards Reddit's flair validation errors. Read back what Reddit applied.
+    const { flair } = await reddit.getPostById(postId);
+    if (flair?.templateId !== templateId) {
+      return 'The post does not show the selected flair. No comment was sent. Check the post before reopening.';
     }
-    if (!username) return 'other';
-    if (username.toLowerCase() === context.appSlug.toLowerCase()) return 'app';
-    const moderators = await reddit.getModerators({ subredditName: context.subredditName, username }).all();
-    return moderators.some(mod => mod.username.toLowerCase() === username.toLowerCase() && (!id || mod.id === id))
-      ? 'moderator' : 'other';
+    saved = { templateId, text: flair.text ?? '' };
+  } catch {
+    return 'Reddit did not confirm the flair change. No comment was sent. Check the post before reopening.';
+  }
+  try {
+    if (await redis.set(protectionKey(postId), JSON.stringify(saved)) !== 'OK') {
+      throw new Error('Redis did not confirm the protected flair');
+    }
   } catch (error) {
-    console.warn('Could not verify the flair editor as a moderator', error);
-    return 'other';
+    console.error('Could not save flair protection', postId, error);
+    return 'Flair applied, but protection could not be saved. Reopen Apply to retry. No comment was sent.';
   }
 }
 
-export async function handleFlairUpdate({ post, author }: OnPostFlairUpdateRequest): Promise<void> {
-  const postId = post?.id;
-  if (!isT3(postId) || author?.name?.toLowerCase() === context.appSlug.toLowerCase()) return;
+export async function restoreProtectedFlair(postId: T3): Promise<void> {
   const key = protectionKey(postId);
-  // A first Apply may still be recording its selection when Reddit sends an event.
-  if (!await redis.get(key) && !await redis.get(postLockKey(postId))) return;
+  const lockKey = flairLockKey(postId);
+  // A first Apply can have the flair lock before it has saved its selection.
+  const [saved, inProgress] = await redis.mGet([key, lockKey]);
+  if (!saved && !inProgress) return;
 
-  const lock = await tryLockPost(postId, 5);
-  if (!lock) throw new Error(`Flair update is busy on ${postId}`);
+  const lock = await tryLockPost(lockKey);
+  if (!lock) {
+    await scheduler.runJob({ name: 'restoreFlair', data: { postId }, runAt: new Date(Date.now() + 10_000) });
+    return;
+  }
   try {
-    const saved = await redis.get(key);
-    if (!saved) return;
-    const protectedFlair: { templateId: string; text: string } = JSON.parse(saved);
-    const changedFlair = post?.linkFlair;
-    if (sameFlair(changedFlair, protectedFlair)) return;
-
-    const editor = await editorRole(author);
-    if (editor === 'app') return;
-    // A delayed event must still describe the live post before we act on its editor's identity.
-    const current = await reddit.getPostById(postId);
-    if (current.subredditId !== context.subredditId || !sameFlair(current.flair, changedFlair)) return;
+    const record = await redis.get(key);
+    if (!record) return;
+    const target: SavedFlair = JSON.parse(record);
+    const post = await reddit.getPostById(postId);
+    if (post.subredditId !== context.subredditId || matches(post.flair, target)) return;
     if (!await lock.isHeld()) throw new Error(`Flair update lock expired on ${postId}`);
-    if (editor === 'moderator') {
-      await redis.del(key);
-      return;
-    }
-
-    await reddit.setPostFlair({ subredditName: context.subredditName, postId, flairTemplateId: protectedFlair.templateId, text: protectedFlair.text });
-    if (!sameFlair((await reddit.getPostById(postId)).flair, protectedFlair)) {
+    await reddit.setPostFlair({ subredditName: context.subredditName, postId, flairTemplateId: target.templateId, text: target.text });
+    if (!matches((await reddit.getPostById(postId)).flair, target)) {
       throw new Error(`Reddit did not confirm the restored flair on ${postId}`);
     }
   } finally {

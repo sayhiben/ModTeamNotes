@@ -1,16 +1,18 @@
-import { context, reddit } from '@devvit/web/server';
+import { context, reddit, type TaskRequest } from '@devvit/web/server';
 import { isT3, type MenuItemRequest, type OnPostFlairUpdateRequest, type TriggerResponse, type UiResponse } from '@devvit/web/shared';
 import { Hono } from 'hono';
 import { choosePair, reviewPair, submitPair } from './apply';
 import { chooseSavedPair, configureSave, deleteSelectedPair, editSelectedPair, pairEditor } from './config';
-import { handleFlairUpdate } from './protectedFlair';
+import { restoreProtectedFlair } from './protectedFlair';
 
 export const app = new Hono();
 
-// Devvit delivers this internal trigger without an interactive moderator session.
-app.post('/internal/triggers/post-flair', async (c) => {
+// Both the flair trigger and a deferred check run without a moderator session.
+app.post('/internal/restore-flair', async (c) => {
   try {
-    await handleFlairUpdate(await c.req.json<OnPostFlairUpdateRequest>());
+    const request = await c.req.json<OnPostFlairUpdateRequest | TaskRequest<{ postId: string }>>();
+    const postId = 'type' in request ? request.post?.id : request.data?.postId;
+    if (isT3(postId)) await restoreProtectedFlair(postId);
     return c.json<TriggerResponse>({});
   } catch (error) {
     console.error('Could not process the post flair update', error);

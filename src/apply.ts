@@ -5,7 +5,7 @@ import { flairAndCommentFields, formFields, isId, parseMarkdown, selection } fro
 import { getPair, listPairs, type Pair } from './pairs';
 import { readPin, updatePinnedComment } from './pinnedComment';
 import { tryLockPost } from './postLock';
-import { rememberFlair } from './protectedFlair';
+import { applyProtectedFlair, flairLockKey } from './protectedFlair';
 
 export async function choosePair(postId: T3): Promise<UiResponse> {
   const pairs = await listPairs();
@@ -60,7 +60,7 @@ async function reviewForm(pair: Pair, token: string): Promise<UiResponse> {
       name: 'applyPair',
       form: {
         title: `Apply “${pair.label}”`,
-        description: 'Changes to the flair and comment apply only to this post.',
+        description: 'These changes apply only to this post. The app restores this flair if it changes. Use Apply again to choose a different flair.',
         acceptLabel: 'Apply',
         cancelLabel: 'Cancel',
         fields: flairAndCommentFields(templates, token, pair),
@@ -91,7 +91,7 @@ export async function submitPair(data: unknown, targetPost: T3 | undefined): Pro
     return { showToast: 'That post flair is no longer available. Reopen the action and choose another.' };
   }
   const claim = `apply:${postId}:${requestId}`;
-  const lock = await tryLockPost(postId);
+  const lock = await tryLockPost(`apply-lock:${postId}`);
   if (!lock) return { showToast: 'Another flair and comment action is running on this post. Try again shortly.' };
   try {
     const submitted = { showToast: 'This form was already submitted. Check the post before opening the action again.' };
@@ -100,34 +100,19 @@ export async function submitPair(data: unknown, targetPost: T3 | undefined): Pro
       return { showToast: 'Another account has a pinned comment here. Unpin it before applying this pair.' };
     }
     if (!await lock.isHeld()) return { showToast: 'The action expired while checking this post. Reopen it and try again.' };
-    // Claim only when ready to write so a busy form can be retried.
-    const claimed = await redis.set(claim, '1', { nx: true, expiration: new Date(Date.now() + 15 * 60_000) });
-    if (claimed !== 'OK') return submitted;
-    return await applyToPost(postId, subredditName, flairTemplateId, comment.markdown);
+    const flairLock = await tryLockPost(flairLockKey(postId));
+    if (!flairLock) return { showToast: 'The app is restoring flair on this post. Try again shortly.' };
+    try {
+      // Claim only when ready to write so a busy form can be retried.
+      const claimed = await redis.set(claim, '1', { nx: true, expiration: new Date(Date.now() + 15 * 60_000) });
+      if (claimed !== 'OK') return submitted;
+      const error = await applyProtectedFlair(postId, flairTemplateId);
+      if (error) return { showToast: error };
+    } finally {
+      await flairLock.release();
+    }
+    return await updatePinnedComment(postId, comment.markdown);
   } finally {
     await lock.release();
   }
-}
-
-async function applyToPost(postId: T3, subredditName: string, flairTemplateId: string, markdown: string): Promise<UiResponse> {
-  let text: string;
-  try {
-    await reddit.setPostFlair({ subredditName, postId, flairTemplateId });
-    // The SDK's flair setter discards the Reddit JSON status, including validation errors.
-    const post = await reddit.getPostById(postId);
-    if (post.flair?.templateId !== flairTemplateId) {
-      return { showToast: 'The post does not show the selected flair. No comment was sent. Check the post before reopening.' };
-    }
-    text = post.flair.text ?? '';
-  } catch {
-    return { showToast: 'Reddit did not confirm the flair change. No comment was sent. Check the post before reopening.' };
-  }
-
-  try {
-    await rememberFlair(postId, flairTemplateId, text);
-  } catch (error) {
-    console.error('Could not save flair protection', postId, error);
-    return { showToast: 'Flair applied, but protection could not be saved. Reopen Apply to retry. No comment was sent.' };
-  }
-  return updatePinnedComment(postId, markdown);
 }
