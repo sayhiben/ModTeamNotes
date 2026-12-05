@@ -4,6 +4,8 @@ import type { T3, UiResponse } from '@devvit/web/shared';
 import { flairAndCommentFields, formFields, isId, parseMarkdown, selection } from './forms';
 import { getPair, listPairs, type Pair } from './pairs';
 import { readPin, updatePinnedComment } from './pinnedComment';
+import { tryLockPost } from './postLock';
+import { rememberFlair } from './protectedFlair';
 
 export async function choosePair(postId: T3): Promise<UiResponse> {
   const pairs = await listPairs();
@@ -89,42 +91,26 @@ export async function submitPair(data: unknown, targetPost: T3 | undefined): Pro
     return { showToast: 'That post flair is no longer available. Reopen the action and choose another.' };
   }
   const claim = `apply:${postId}:${requestId}`;
-  const lock = `apply-lock:${postId}`;
-  const owner = randomUUID();
-  const acquired = await redis.set(lock, owner, { nx: true, expiration: new Date(Date.now() + 5 * 60_000) });
-  if (acquired !== 'OK') return { showToast: 'Another flair and comment action is running on this post. Try again shortly.' };
+  const lock = await tryLockPost(postId);
+  if (!lock) return { showToast: 'Another flair and comment action is running on this post. Try again shortly.' };
   try {
     const submitted = { showToast: 'This form was already submitted. Check the post before opening the action again.' };
     if (await redis.get(claim)) return submitted;
     if (await readPin(postId) === 'occupied') {
       return { showToast: 'Another account has a pinned comment here. Unpin it before applying this pair.' };
     }
-    if (await redis.get(lock) !== owner) return { showToast: 'The action expired while checking this post. Reopen it and try again.' };
+    if (!await lock.isHeld()) return { showToast: 'The action expired while checking this post. Reopen it and try again.' };
     // Claim only when ready to write so a busy form can be retried.
     const claimed = await redis.set(claim, '1', { nx: true, expiration: new Date(Date.now() + 15 * 60_000) });
     if (claimed !== 'OK') return submitted;
     return await applyToPost(postId, subredditName, flairTemplateId, comment.markdown);
   } finally {
-    await releaseApplyLock(lock, owner);
-  }
-}
-
-async function releaseApplyLock(lock: string, owner: string): Promise<void> {
-  try {
-    const txn = await redis.watch(lock);
-    if (await redis.get(lock) !== owner) {
-      await txn.unwatch();
-      return;
-    }
-    await txn.multi();
-    await txn.del(lock);
-    await txn.exec();
-  } catch (error) {
-    console.error('Could not release the flair and comment lock', lock, error);
+    await lock.release();
   }
 }
 
 async function applyToPost(postId: T3, subredditName: string, flairTemplateId: string, markdown: string): Promise<UiResponse> {
+  let text: string;
   try {
     await reddit.setPostFlair({ subredditName, postId, flairTemplateId });
     // The SDK's flair setter discards the Reddit JSON status, including validation errors.
@@ -132,9 +118,16 @@ async function applyToPost(postId: T3, subredditName: string, flairTemplateId: s
     if (post.flair?.templateId !== flairTemplateId) {
       return { showToast: 'The post does not show the selected flair. No comment was sent. Check the post before reopening.' };
     }
+    text = post.flair.text ?? '';
   } catch {
     return { showToast: 'Reddit did not confirm the flair change. No comment was sent. Check the post before reopening.' };
   }
 
+  try {
+    await rememberFlair(postId, flairTemplateId, text);
+  } catch (error) {
+    console.error('Could not save flair protection', postId, error);
+    return { showToast: 'Flair applied, but protection could not be saved. Reopen Apply to retry. No comment was sent.' };
+  }
   return updatePinnedComment(postId, markdown);
 }

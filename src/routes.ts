@@ -1,10 +1,22 @@
 import { context, reddit } from '@devvit/web/server';
-import { isT3, type MenuItemRequest, type UiResponse } from '@devvit/web/shared';
+import { isT3, type MenuItemRequest, type OnPostFlairUpdateRequest, type TriggerResponse, type UiResponse } from '@devvit/web/shared';
 import { Hono } from 'hono';
 import { choosePair, reviewPair, submitPair } from './apply';
 import { chooseSavedPair, configureSave, deleteSelectedPair, editSelectedPair, pairEditor } from './config';
+import { handleFlairUpdate } from './protectedFlair';
 
 export const app = new Hono();
+
+// Devvit delivers this internal trigger without an interactive moderator session.
+app.post('/internal/triggers/post-flair', async (c) => {
+  try {
+    await handleFlairUpdate(await c.req.json<OnPostFlairUpdateRequest>());
+    return c.json<TriggerResponse>({});
+  } catch (error) {
+    console.error('Could not process the post flair update', error);
+    return c.json({}, 503);
+  }
+});
 
 app.use('/internal/*', async (c, next) => {
   const { userId, subredditName } = context;

@@ -33,6 +33,11 @@ type SetOptions = { nx?: boolean; xx?: boolean; expiration?: Date };
 
 export const redis = {
   get: vi.fn(get),
+  del: vi.fn(async (key: string) => {
+    if (!strings.delete(key)) return 0;
+    changed(key);
+    return 1;
+  }),
   set: vi.fn(async (key: string, value: string, options: SetOptions = {}) => {
     const exists = get(key) !== undefined;
     if ((options.nx && exists) || (options.xx && !exists)) return '';

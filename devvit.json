@@ -48,6 +48,9 @@
     "applyPair": "/internal/form/apply",
     "deletePair": "/internal/form/delete"
   },
+  "triggers": {
+    "onPostFlairUpdate": "/internal/triggers/post-flair"
+  },
   "scripts": {
     "build": "vite build",
     "dev": "vite build --watch"

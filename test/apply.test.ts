@@ -374,6 +374,17 @@ it('withholds the comment when the flair write fails or cannot be verified', asy
   sdk.reddit.getPostById.mockResolvedValueOnce({ flair: { templateId: 'old-flair' } });
   expect((await submitPair(await select(), postId)).showToast).toMatch(/No comment was sent/);
   expect(sdk.reddit.submitComment).not.toHaveBeenCalled();
+  expect(await redis.get('protected-flair:' + postId)).toBeUndefined();
+});
+
+it('reports a storage failure after applying flair without posting the comment', async () => {
+  const set = redis.set.getMockImplementation()!;
+  redis.set.mockImplementation((key, value, options) => {
+    if (key.startsWith('protected-flair:')) throw new Error('storage unavailable');
+    return set(key, value, options);
+  });
+  expect((await submitPair(await select(), postId)).showToast).toMatch(/protection could not be saved/);
+  expect(sdk.reddit.submitComment).not.toHaveBeenCalled();
 });
 
 it('leaves an unpinned reply from a timed-out submission for manual cleanup', async () => {
