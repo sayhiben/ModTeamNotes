@@ -5,7 +5,7 @@ import { flairAndCommentFields, formFields, isId, parseMarkdown, selection } fro
 import { getPair, listPairs, type Pair } from './pairs';
 import { readPin, updatePinnedComment } from './pinnedComment';
 import { tryLockPost } from './postLock';
-import { applyProtectedFlair, flairLockKey } from './protectedFlair';
+import { applyProtectedFlair } from './protectedFlair';
 
 export async function choosePair(postId: T3): Promise<UiResponse> {
   const pairs = await listPairs();
@@ -91,7 +91,7 @@ export async function submitPair(data: unknown, targetPost: T3 | undefined): Pro
     return { showToast: 'That post flair is no longer available. Reopen the action and choose another.' };
   }
   const claim = `apply:${postId}:${requestId}`;
-  const lock = await tryLockPost(`apply-lock:${postId}`);
+  const lock = await tryLockPost(postId);
   if (!lock) return { showToast: 'Another flair and comment action is running on this post. Try again shortly.' };
   try {
     const submitted = { showToast: 'This form was already submitted. Check the post before opening the action again.' };
@@ -100,17 +100,11 @@ export async function submitPair(data: unknown, targetPost: T3 | undefined): Pro
       return { showToast: 'Another account has a pinned comment here. Unpin it before applying this pair.' };
     }
     if (!await lock.isHeld()) return { showToast: 'The action expired while checking this post. Reopen it and try again.' };
-    const flairLock = await tryLockPost(flairLockKey(postId));
-    if (!flairLock) return { showToast: 'The app is restoring flair on this post. Try again shortly.' };
-    try {
-      // Claim only when ready to write so a busy form can be retried.
-      const claimed = await redis.set(claim, '1', { nx: true, expiration: new Date(Date.now() + 15 * 60_000) });
-      if (claimed !== 'OK') return submitted;
-      const error = await applyProtectedFlair(postId, flairTemplateId);
-      if (error) return { showToast: error };
-    } finally {
-      await flairLock.release();
-    }
+    // Claim only when ready to write so a busy form can be retried.
+    const claimed = await redis.set(claim, '1', { nx: true, expiration: new Date(Date.now() + 15 * 60_000) });
+    if (claimed !== 'OK') return submitted;
+    const error = await applyProtectedFlair(postId, flairTemplateId);
+    if (error) return { showToast: error };
     return await updatePinnedComment(postId, comment.markdown);
   } finally {
     await lock.release();

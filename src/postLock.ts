@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { redis } from '@devvit/web/server';
+import type { T3 } from '@devvit/web/shared';
 
-export async function tryLockPost(key: string) {
+export async function tryLockPost(postId: T3) {
+  const key = `apply-lock:${postId}`;
   const owner = randomUUID();
   const acquired = await redis.set(key, owner, { nx: true, expiration: new Date(Date.now() + 5 * 60_000) });
   if (acquired !== 'OK') return;

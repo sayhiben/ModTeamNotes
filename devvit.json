@@ -51,11 +51,6 @@
   "triggers": {
     "onPostFlairUpdate": "/internal/restore-flair"
   },
-  "scheduler": {
-    "tasks": {
-      "restoreFlair": "/internal/restore-flair"
-    }
-  },
   "scripts": {
     "build": "vite build",
     "dev": "vite build --watch"

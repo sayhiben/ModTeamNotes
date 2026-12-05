@@ -7,7 +7,6 @@ import { redis, resetRedis } from './redis';
 const sdk = vi.hoisted(() => ({
   context: { subredditName: 'example', subredditId: 't5_sub' },
   reddit: { getPostById: vi.fn(), setPostFlair: vi.fn() },
-  scheduler: { runJob: vi.fn() },
 }));
 vi.mock('@devvit/web/server', async () => ({ ...sdk, redis: (await import('./redis')).redis }));
 
@@ -18,14 +17,11 @@ const news = { templateId: 'news', text: 'News' };
 type Flair = typeof notice | undefined;
 let liveFlair: Flair;
 
-function request(path: string, body: unknown) {
-  return app.request(path, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-  });
-}
-
 function deliver(linkFlair: Flair, author?: { name: string }, id: string = postId) {
-  return request(manifest.triggers.onPostFlairUpdate, { type: 'PostFlairUpdate', post: { id, linkFlair }, author });
+  return app.request(manifest.triggers.onPostFlairUpdate, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ type: 'PostFlairUpdate', post: { id, linkFlair }, author }),
+  });
 }
 
 beforeEach(async () => {
@@ -73,7 +69,6 @@ it('skips unrelated posts and leaves an already restored post alone', async () =
   liveFlair = notice;
   await deliver(news);
   expect(sdk.reddit.setPostFlair).not.toHaveBeenCalled();
-  expect(sdk.scheduler.runJob).not.toHaveBeenCalled();
 });
 
 it('surfaces an unconfirmed restoration and keeps the protection record', async () => {
@@ -82,28 +77,13 @@ it('surfaces an unconfirmed restoration and keeps the protection record', async 
   expect(await redis.get(key)).toBe(JSON.stringify(notice));
 });
 
-it('reports a failed handoff when the scheduler cannot accept a busy post', async () => {
-  await tryLockPost('flair-lock:' + postId);
-  sdk.scheduler.runJob.mockRejectedValueOnce(new Error('scheduler unavailable'));
-  expect((await deliver(news)).status).toBe(503);
-  expect(await redis.get(key)).toBe(JSON.stringify(notice));
-  expect(sdk.reddit.setPostFlair).not.toHaveBeenCalled();
-});
-
-it('schedules a fresh check during the first Apply, before protection has been saved', async () => {
-  resetRedis();
-  const lockKey = 'flair-lock:' + postId;
-  const lock = (await tryLockPost(lockKey))!;
+it('skips a busy post and restores the saved flair on the next event', async () => {
+  const lock = (await tryLockPost(postId))!;
   expect((await deliver(news)).status).toBe(200);
+  expect(sdk.reddit.getPostById).not.toHaveBeenCalled();
   expect(sdk.reddit.setPostFlair).not.toHaveBeenCalled();
-  expect(sdk.scheduler.runJob).toHaveBeenCalledExactlyOnceWith({
-    name: 'restoreFlair', data: { postId }, runAt: expect.any(Date),
-  });
-  expect(await lock.isHeld()).toBe(true);
 
-  await redis.set(key, JSON.stringify(notice));
   await lock.release();
-  const [job] = sdk.scheduler.runJob.mock.calls[0]!;
-  expect((await request(manifest.scheduler.tasks.restoreFlair, { name: job.name, data: job.data })).status).toBe(200);
+  expect((await deliver(news)).status).toBe(200);
   expect(liveFlair).toEqual(notice);
 });

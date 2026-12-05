@@ -1,13 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { choosePair, reviewPair, submitPair } from '../src/apply';
-import { app } from '../src/routes';
-import manifest from '../devvit.json';
 import { option } from './form';
 import { redis, resetRedis } from './redis';
 
 const sdk = vi.hoisted(() => ({
-  context: { subredditName: 'example', subredditId: 't5_sub', appSlug: 'example-app' },
+  context: { subredditName: 'example', appSlug: 'example-app' },
   reddit: {
     getPostFlairTemplates: vi.fn(), setPostFlair: vi.fn(), getPostById: vi.fn(),
     getComments: vi.fn(), submitComment: vi.fn(),
@@ -130,30 +128,6 @@ it('serializes separate pickers before either flair and comment can race', async
   expect(sdk.reddit.setPostFlair).toHaveBeenCalledTimes(1);
 });
 
-it('restores an author edit during comment submission while a second Apply stays blocked', async () => {
-  const original = { templateId: pair.flairTemplateId, text: 'Update' };
-  let liveFlair = original;
-  sdk.reddit.getPostById.mockImplementation(async () => ({ subredditId: 't5_sub', flair: liveFlair }));
-  sdk.reddit.setPostFlair.mockImplementation(async ({ flairTemplateId, text }) => {
-    liveFlair = { templateId: flairTemplateId, text: text ?? original.text };
-  });
-  const [first, secondForm] = await Promise.all([select(), select(1)]);
-  const submitComment = sdk.reddit.submitComment.getMockImplementation()!;
-  sdk.reddit.submitComment.mockImplementationOnce(async options => {
-    liveFlair = { templateId: 'news', text: 'News' };
-    const event = await app.request(manifest.triggers.onPostFlairUpdate, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ type: 'PostFlairUpdate', post: { id: postId, linkFlair: liveFlair } }),
-    });
-    expect(event.status).toBe(200);
-    expect(liveFlair).toEqual(original);
-    expect((await submitPair(secondForm, postId)).showToast).toMatch(/action is running/);
-    return submitComment(options);
-  });
-  expect((await submitPair(first, postId)).showToast).toMatch(/up to date/);
-  expect(sdk.reddit.submitComment).toHaveBeenCalledOnce();
-});
-
 it('aborts if another action took over during the pin lookup and leaves its lock intact', async () => {
   sdk.reddit.getComments.mockImplementationOnce(() => {
     void redis.set('apply-lock:' + postId, 'new-holder');
@@ -167,9 +141,8 @@ it('aborts if another action took over during the pin lookup and leaves its lock
 
 it('keeps a replacement lock acquired between the ownership check and release', async () => {
   const watch = redis.watch.getMockImplementation()!;
-  redis.watch.mockImplementation(key => {
+  redis.watch.mockImplementationOnce(key => {
     const txn = watch(key);
-    if (key !== 'apply-lock:' + postId) return txn;
     return {
       ...txn,
       exec() {
@@ -298,13 +271,11 @@ it('stops before mutation on a failed pin lookup and allows the original form to
   expect((await submitPair(data, postId)).showToast).toMatch(/up to date/);
 });
 
-it.each([
-  ['apply-lock:', /running/], ['flair-lock:', /restoring/],
-] as const)('leaves a busy form usable after %s is released', async (prefix, message) => {
+it('leaves a busy form usable after the other action finishes', async () => {
   const data = await select();
   vi.useFakeTimers();
-  await redis.set(prefix + postId, 'other', { expiration: new Date(Date.now() + 1000) });
-  expect((await submitPair(data, postId)).showToast).toMatch(message);
+  await redis.set('apply-lock:' + postId, 'other', { expiration: new Date(Date.now() + 1000) });
+  expect((await submitPair(data, postId)).showToast).toMatch(/running/);
   vi.advanceTimersByTime(1000);
   expect((await submitPair(data, postId)).showToast).toMatch(/up to date/);
   expect((await submitPair(data, postId)).showToast).toMatch(/already submitted/);

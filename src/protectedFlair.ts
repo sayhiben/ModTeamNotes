@@ -1,10 +1,9 @@
-import { context, reddit, redis, scheduler, type Post } from '@devvit/web/server';
+import { context, reddit, redis, type Post } from '@devvit/web/server';
 import type { T3 } from '@devvit/web/shared';
 import { tryLockPost } from './postLock';
 
 type SavedFlair = { templateId: string; text: string };
 const protectionKey = (postId: T3) => `protected-flair:${postId}`;
-export const flairLockKey = (postId: T3) => `flair-lock:${postId}`;
 
 function matches(flair: Post['flair'], saved: SavedFlair): boolean {
   return flair?.templateId === saved.templateId && (flair.text ?? '') === saved.text;
@@ -35,17 +34,11 @@ export async function applyProtectedFlair(postId: T3, templateId: string): Promi
 
 export async function restoreProtectedFlair(postId: T3): Promise<void> {
   const key = protectionKey(postId);
-  const lockKey = flairLockKey(postId);
-  // A first Apply can have the flair lock before it has saved its selection.
-  const [saved, inProgress] = await redis.mGet([key, lockKey]);
-  if (!saved && !inProgress) return;
-
-  const lock = await tryLockPost(lockKey);
-  if (!lock) {
-    await scheduler.runJob({ name: 'restoreFlair', data: { postId }, runAt: new Date(Date.now() + 10_000) });
-    return;
-  }
+  if (!await redis.get(key)) return;
+  const lock = await tryLockPost(postId);
+  if (!lock) return;
   try {
+    // Apply may have saved a new selection before we acquired the lock.
     const record = await redis.get(key);
     if (!record) return;
     const target: SavedFlair = JSON.parse(record);
