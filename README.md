@@ -24,6 +24,12 @@ The form starts with the pair’s post flair and Markdown. Choose a different fl
 
 Apply checks only the first top-level comment in Reddit’s **Top** order. If Reddit times out during submission, locking, or pinning, check the post before retrying. A submitted comment may have been left unpinned.
 
+## Protected post flair
+
+Apply saves the flair template and text that Reddit confirms for the post, including a one-off selection. When Reddit reports a flair change, ModTeamNotes checks the post and restores the saved flair if needed. If the app is already updating that post, it skips the event. The next flair change or Apply checks the post again.
+
+To change the protected flair, open **Apply flair and comment** again and select the new flair. To start protecting a post flaired before this feature was installed, reapply the pair.
+
 ## Development
 
 Use Node.js 24.18 or later in the 24.x series. The Devvit CLI, SDK, and build plugin are pinned to `0.15.6`.

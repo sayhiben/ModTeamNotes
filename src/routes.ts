@@ -1,10 +1,24 @@
 import { context, reddit } from '@devvit/web/server';
-import { isT3, type MenuItemRequest, type UiResponse } from '@devvit/web/shared';
+import { isT3, type MenuItemRequest, type OnPostFlairUpdateRequest, type TriggerResponse, type UiResponse } from '@devvit/web/shared';
 import { Hono } from 'hono';
 import { choosePair, reviewPair, submitPair } from './apply';
 import { chooseSavedPair, configureSave, deleteSelectedPair, editSelectedPair, pairEditor } from './config';
+import { restoreProtectedFlair } from './protectedFlair';
 
 export const app = new Hono();
+
+// Reddit delivers flair events without a moderator session.
+app.post('/internal/restore-flair', async (c) => {
+  try {
+    const { post } = await c.req.json<OnPostFlairUpdateRequest>();
+    const postId = post?.id;
+    if (isT3(postId)) await restoreProtectedFlair(postId);
+    return c.json<TriggerResponse>({});
+  } catch (error) {
+    console.error('Could not process the post flair update', error);
+    return c.json({}, 503);
+  }
+});
 
 app.use('/internal/*', async (c, next) => {
   const { userId, subredditName } = context;
