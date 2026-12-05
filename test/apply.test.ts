@@ -362,7 +362,10 @@ it('rejects stale pairs and deleted flair templates before claiming the form', a
 
 it('stops before touching Reddit if the form claim fails', async () => {
   const set = redis.set.getMockImplementation()!;
-  redis.set.mockImplementationOnce(set).mockRejectedValueOnce(new Error('unavailable'));
+  redis.set.mockImplementation((key, value, options) => {
+    if (key.startsWith('apply:')) throw new Error('unavailable');
+    return set(key, value, options);
+  });
   await expect(submitPair(await select(), postId)).rejects.toThrow('unavailable');
   expect(sdk.reddit.setPostFlair).not.toHaveBeenCalled();
   expect(sdk.reddit.submitComment).not.toHaveBeenCalled();
@@ -373,6 +376,17 @@ it('withholds the comment when the flair write fails or cannot be verified', asy
   expect((await submitPair(await select(), postId)).showToast).toMatch(/No comment was sent/);
   sdk.reddit.getPostById.mockResolvedValueOnce({ flair: { templateId: 'old-flair' } });
   expect((await submitPair(await select(), postId)).showToast).toMatch(/No comment was sent/);
+  expect(sdk.reddit.submitComment).not.toHaveBeenCalled();
+  expect(await redis.get('protected-flair:' + postId)).toBeUndefined();
+});
+
+it('reports a storage failure after applying flair without posting the comment', async () => {
+  const set = redis.set.getMockImplementation()!;
+  redis.set.mockImplementation((key, value, options) => {
+    if (key.startsWith('protected-flair:')) throw new Error('storage unavailable');
+    return set(key, value, options);
+  });
+  expect((await submitPair(await select(), postId)).showToast).toMatch(/protection could not be saved/);
   expect(sdk.reddit.submitComment).not.toHaveBeenCalled();
 });
 

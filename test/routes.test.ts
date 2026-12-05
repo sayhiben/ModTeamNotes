@@ -146,13 +146,15 @@ it.each(authorizedRoles)('routes menus and forms through an app comment with $pe
   expect(sdk.reddit.submitComment).not.toHaveBeenCalled();
 
   const customMarkdown = '  **This post only**  \nMore details.\n';
-  sdk.reddit.getPostById.mockResolvedValue({ flair: { templateId: 'events' } });
+  sdk.reddit.getPostById.mockResolvedValue({ flair: { templateId: 'events', text: 'Events' } });
   const result = await request(manifest.forms.applyPair, { flair: [option(review, 'flair', 'Events')], markdown: customMarkdown });
   expect(result.showToast).toMatch(/pinned app comment is up to date/i);
   expect(sdk.reddit.setPostFlair).toHaveBeenCalledWith({
     subredditName: 'example', postId: postMenu.targetId, flairTemplateId: 'events',
   });
   expect(sdk.reddit.submitComment).toHaveBeenCalledWith({ id: postMenu.targetId, text: customMarkdown, runAs: 'APP' });
+  expect(JSON.parse((await redis.get('protected-flair:' + postMenu.targetId))!))
+    .toEqual({ templateId: 'events', text: 'Events' });
   const next = await request(manifest.forms.reviewPair, selection);
   expect(next.showForm?.form.fields).toMatchObject([
     { defaultValue: [option(next, 'flair', 'News')] }, { defaultValue: updatedMarkdown },
