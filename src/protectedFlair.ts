@@ -15,15 +15,33 @@ export async function rememberFlair(postId: T3, templateId: string, text: string
   }
 }
 
+async function editorRole(author: OnPostFlairUpdateRequest['author']): Promise<'app' | 'moderator' | 'other'> {
+  if (!author) return 'other';
+  try {
+    const id = isT2(author.id) ? author.id : undefined;
+    let username = author.name;
+    if (!username || !/^[\w-]+$/.test(username)) {
+      if (!id) return 'other';
+      username = (await reddit.getUserById(id))?.username ?? '';
+    }
+    if (!username) return 'other';
+    if (username.toLowerCase() === context.appSlug.toLowerCase()) return 'app';
+    const moderators = await reddit.getModerators({ subredditName: context.subredditName, username }).all();
+    return moderators.some(mod => mod.username.toLowerCase() === username.toLowerCase() && (!id || mod.id === id))
+      ? 'moderator' : 'other';
+  } catch (error) {
+    console.warn('Could not verify the flair editor as a moderator', error);
+    return 'other';
+  }
+}
+
 export async function handleFlairUpdate({ post, author }: OnPostFlairUpdateRequest): Promise<void> {
   const postId = post?.id;
-  if (!isT3(postId) || !author || author.name?.toLowerCase() === context.appSlug.toLowerCase()) return;
+  if (!isT3(postId) || author?.name?.toLowerCase() === context.appSlug.toLowerCase()) return;
   const key = protectionKey(postId);
   // A first Apply may still be recording its selection when Reddit sends an event.
   if (!await redis.get(key) && !await redis.get(postLockKey(postId))) return;
 
-  const username = author.name || (isT2(author.id) && (await reddit.getUserById(author.id))?.username);
-  if (!username || !/^[\w-]+$/.test(username) || username.toLowerCase() === context.appSlug.toLowerCase()) return;
   const lock = await tryLockPost(postId, 5);
   if (!lock) throw new Error(`Flair update is busy on ${postId}`);
   try {
@@ -33,18 +51,18 @@ export async function handleFlairUpdate({ post, author }: OnPostFlairUpdateReque
     const changedFlair = post?.linkFlair;
     if (sameFlair(changedFlair, protectedFlair)) return;
 
-    const subredditName = context.subredditName;
-    const moderators = await reddit.getModerators({ subredditName, username }).all();
+    const editor = await editorRole(author);
+    if (editor === 'app') return;
     // A delayed event must still describe the live post before we act on its editor's identity.
     const current = await reddit.getPostById(postId);
     if (current.subredditId !== context.subredditId || !sameFlair(current.flair, changedFlair)) return;
     if (!await lock.isHeld()) throw new Error(`Flair update lock expired on ${postId}`);
-    if (moderators.some(mod => mod.username.toLowerCase() === username.toLowerCase())) {
+    if (editor === 'moderator') {
       await redis.del(key);
       return;
     }
 
-    await reddit.setPostFlair({ subredditName, postId, flairTemplateId: protectedFlair.templateId, text: protectedFlair.text });
+    await reddit.setPostFlair({ subredditName: context.subredditName, postId, flairTemplateId: protectedFlair.templateId, text: protectedFlair.text });
     if (!sameFlair((await reddit.getPostById(postId)).flair, protectedFlair)) {
       throw new Error(`Reddit did not confirm the restored flair on ${postId}`);
     }

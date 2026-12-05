@@ -24,7 +24,7 @@ function deliver(linkFlair: Flair, author: { name?: string; id?: string } | null
   return app.request(manifest.triggers.onPostFlairUpdate, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ type: 'PostFlairUpdate', post: { id, authorId: mod.id, linkFlair }, author }),
+    body: JSON.stringify({ type: 'PostFlairUpdate', post: { id, authorId: mod.id, linkFlair }, author: author ?? undefined }),
   });
 }
 
@@ -82,30 +82,64 @@ it('ignores a stale moderator event after a pair is reapplied', async () => {
   expect(liveFlair).toEqual({ templateId: 'new', text: 'New default' });
 });
 
-it('ignores unrelated posts, own writes, unchanged flair and unidentified editors', async () => {
-  await deliver(replacement, member, 't3_other');
+it('ignores unrelated posts, own writes and unchanged flair even when the editor is missing', async () => {
+  await deliver(replacement, null, 't3_other');
   await deliver(replacement, { name: 'ModTeamNotes' });
-  await deliver(replacement, null);
-  await deliver(replacement, { name: '[deleted]' });
-  await deliver(replacement, { id: 't2_unavailable' });
-  await deliver(protectedFlair, mod);
+  await deliver(protectedFlair, null);
   expect(sdk.reddit.getModerators).not.toHaveBeenCalled();
   expect(sdk.reddit.setPostFlair).not.toHaveBeenCalled();
   expect(await redis.get('protected-flair:' + postId)).toBeDefined();
 });
 
-it('resolves an editor identified only by account ID', async () => {
+it.each([
+  ['missing editor', null, undefined],
+  ['redacted editor', { name: '[deleted]' }, replacement],
+  ['unresolvable ID', { id: 't2_unavailable' }, { ...protectedFlair, text: 'Edited' }],
+] as const)('restores a changed or cleared flair for a %s and keeps protection active', async (_, author, changed) => {
+  liveFlair = changed;
+  expect((await deliver(changed, author)).status).toBe(200);
+  expect(liveFlair).toEqual(protectedFlair);
+  expect(await redis.get('protected-flair:' + postId)).toBeDefined();
+  await deliver(changed, author);
+  expect(sdk.reddit.setPostFlair).toHaveBeenCalledTimes(1);
+  expect(sdk.reddit.getModerators).not.toHaveBeenCalled();
+});
+
+it('ignores a late anonymous edit when the live flair already changed again', async () => {
+  liveFlair = { templateId: 'transit', text: 'Transit' };
+  await deliver(undefined, null);
+  expect(sdk.reddit.setPostFlair).not.toHaveBeenCalled();
+  expect(await redis.get('protected-flair:' + postId)).toBeDefined();
+});
+
+it.each([{ id: mod.id }, { name: '[deleted]', id: mod.id }])('respects a moderator verified by account ID', async author => {
   sdk.reddit.getUserById.mockResolvedValue({ username: mod.name });
-  await deliver(replacement, { id: mod.id });
+  await deliver(replacement, author);
   expect(sdk.reddit.getUserById).toHaveBeenCalledWith(mod.id);
   expect(sdk.reddit.setPostFlair).not.toHaveBeenCalled();
   expect(await redis.get('protected-flair:' + postId)).toBeUndefined();
 });
 
-it('keeps protection and surfaces a failed moderator lookup or unconfirmed restore', async () => {
+it('requires the moderator account to match when the event supplies both name and ID', async () => {
+  await deliver(replacement, { name: mod.name, id: member.id });
+  expect(liveFlair).toEqual(protectedFlair);
+  expect(await redis.get('protected-flair:' + postId)).toBeDefined();
+});
+
+it('restores the flair when moderator status cannot be confirmed', async () => {
   sdk.reddit.getModerators.mockImplementationOnce(() => { throw new Error('lookup unavailable'); });
-  expect((await deliver(replacement)).status).toBe(503);
-  expect(sdk.reddit.setPostFlair).not.toHaveBeenCalled();
+  expect((await deliver(replacement, mod)).status).toBe(200);
+  expect(liveFlair).toEqual(protectedFlair);
+  expect(await redis.get('protected-flair:' + postId)).toBeDefined();
+});
+
+it('restores the flair even if the editor account lookup throws', async () => {
+  sdk.reddit.getUserById.mockRejectedValueOnce(new Error('lookup unavailable'));
+  expect((await deliver(replacement, { id: 't2_unknown' })).status).toBe(200);
+  expect(liveFlair).toEqual(protectedFlair);
+});
+
+it('keeps protection and surfaces an unconfirmed restore', async () => {
   sdk.reddit.setPostFlair.mockResolvedValueOnce(undefined);
   expect((await deliver(replacement)).status).toBe(503);
   expect((await deliver(replacement)).status).toBe(200);
